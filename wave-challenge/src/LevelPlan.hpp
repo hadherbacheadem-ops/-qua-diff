@@ -77,8 +77,8 @@ struct Column {
     int intensity = 0;           // 0..100, courbe de difficulté (pour le rendu : pulsations, flashs)
     // --- Ajouts v0.3 (agent GAMEPLAY) ---
     bool gravityFlipped = false; // état de gravité dans cette colonne (après un éventuel portail posé ici)
-    int dualPortalX = 0;         // si dualPortal != 0 : x absolu (unités GD) du centre du portail ;
-                                 // y = mirrorAxis2 / 2 lignes (= mirrorAxis2 * 15 unités)
+    int dualPortalX = 0;         // si dualPortal != 0 : x absolu (unités GD) du centre du portail
+                                 // (= 30*j + 15) ; il est posé dans une glissade au sol, à la hauteur de la wave
     int pattern = -1;            // motif (Pattern de Patterns.hpp) qui a produit la colonne, -1 = entrée/sortie
 };
 
@@ -95,9 +95,8 @@ struct Plan {
     int dualStart = 0;
     int dualEnd = 0;
     // --- Ajouts v0.3 (agent GAMEPLAY) ---
-    // Mur central du Dual : présent (épaisseur 2*(axe - C) >= 2 lignes) sur les
-    // frontières [dualWallStart, dualWallEnd]. Hors de cet intervalle mais dans
-    // [dualStart, dualEnd], C peut valoir l'axe : pas de mur (ouverture/fermeture).
+    // Dual v0.3 : couloir UNIQUE symétrique, C[i] = mirrorAxis2 - F[i] pour
+    // i >= dualStart (jusqu'à N). Pas de mur central : ces deux champs restent 0.
     int dualWallStart = 0;
     int dualWallEnd = 0;
     int firstBeatMs = 0;          // instant du premier temps (synchro)

@@ -99,55 +99,6 @@ void renderCeiling(ObjectBuilder& b, int j, int C0, int C1, int thickness) {
     }
 }
 
-// Colonne Dual : couloir du bas (F, C) + couloir du haut, miroir par rapport à
-// y = A2/2 : sol du haut = A2 - C, plafond du haut = A2 - F. Le mur central,
-// entre C et A2 - C, est rempli sans doublon.
-void renderDualColumn(ObjectBuilder& b, int j, int A2, int F0, int F1, int C0, int C1) {
-    renderFloor(b, j, F0, F1);
-
-    int const dc = C1 - C0;
-    // Couloir du bas : surface du plafond.
-    int topLow; // première ligne libre au-dessus de la surface du plafond du bas
-    if (dc == 0) {
-        topLow = C0 + 1;
-    } else {
-        topLow = std::max(C0, C1);
-    }
-    // Couloir du haut : surface du sol (miroir du plafond du bas).
-    int const U0 = A2 - C0;
-    int const U1 = A2 - C1;
-    int botHigh; // première ligne occupée par la surface du sol du haut
-    if (dc == 0) {
-        botHigh = U0 - 1;
-    } else {
-        botHigh = std::min(U0, U1);
-    }
-
-    if (A2 - 2 * C0 < 1 || A2 - 2 * C1 < 1) ++render_debug::g_dualWallViolations;
-
-    if (dc == 0 && botHigh == C0) {
-        // Mur d'une ligne : un seul bloc de surface.
-        b.block(j, C0, true);
-    } else {
-        if (dc == 0) b.block(j, C0, true);
-        else if (dc > 0) b.slope(j, C0, dc, Corner::TopLeft);
-        else b.slope(j, C1, -dc, Corner::TopRight);
-
-        if (botHigh >= topLow) {
-            b.fill(j, topLow, botHigh);
-            int const du = U1 - U0; // = -dc
-            if (du == 0) b.block(j, U0 - 1, true);
-            else if (du > 0) b.slope(j, U0, du, Corner::BottomRight);
-            else b.slope(j, U1, -du, Corner::BottomLeft);
-        }
-        // Sinon le mur est trop fin (contrat non respecté) : on garde seulement
-        // la surface du bas pour ne pas boucher le couloir du haut.
-    }
-
-    // Plafond du haut = miroir du sol du bas (y compris quand ce sol est le sol du jeu).
-    renderCeiling(b, j, A2 - F0, A2 - F1, CEIL_THICKNESS);
-}
-
 // --- Portails --------------------------------------------------------------
 
 // Position verticale (unités) et échelle d'un portail dans la colonne j.
@@ -172,8 +123,11 @@ void placePortal(ObjectBuilder& b, Plan const& plan, int j, int id, int mirrored
     auto p = portalPlace(plan, j, baseHeight);
     std::string const extra = p.scaleY > 1.0 ? ",129," + fmtFloat(p.scaleY) : std::string();
     b.obj(id, x, p.y, extra);
+    // Dual symétrique : un portail centré et étiré couvre les deux waves ; on
+    // ne pose une copie miroir que pour les portails collés à une glissade.
     bool const inDual = plan.dual && j >= plan.dualStart && j < plan.dualEnd;
-    if (inDual && mirroredId > 0) b.obj(mirroredId, x, plan.mirrorAxis2 * 30 - p.y, extra);
+    bool const sliding = plan.cols[j].slide != Slide::None;
+    if (inDual && sliding && mirroredId > 0) b.obj(mirroredId, x, plan.mirrorAxis2 * 30 - p.y, extra);
 }
 
 int sectionIntensity(Plan const& plan, int j) {
@@ -195,7 +149,6 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
 
     // Hauteur de référence au-dessus de tout (triggers, décor).
     int topRow = H;
-    if (plan.dual) topRow = std::max(topRow, plan.mirrorAxis2 - 0); // A2 - F max = A2
     int const triggerY = (topRow + CEIL_THICKNESS + 4) * 30;
 
     bool anySection = false;
@@ -214,13 +167,10 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
         int const intensity = sectionIntensity(plan, j);
 
         // Couloir.
-        bool const inDual = plan.dual && j >= plan.dualStart && j < plan.dualEnd;
-        if (inDual) {
-            renderDualColumn(b, j, plan.mirrorAxis2, F[j], F[j + 1], C[j], C[j + 1]);
-        } else {
-            renderFloor(b, j, F[j], F[j + 1]);
-            renderCeiling(b, j, C[j], C[j + 1], CEIL_THICKNESS);
-        }
+        // Dual : le générateur produit un seul couloir symétrique (C = axe2 - F)
+        // où les deux waves se croisent ; il se rend comme un couloir simple.
+        renderFloor(b, j, F[j], F[j + 1]);
+        renderCeiling(b, j, C[j], C[j + 1], CEIL_THICKNESS);
 
         // Portails.
         if (c.sizePortal != 0) {
@@ -279,7 +229,10 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
     // Décor de fond en parallaxe : carrés « No Touch » derrière tout, en deux
     // groupes déplacés lentement vers la droite (le plus lointain plus vite,
     // pour qu'il paraisse défiler moins vite que le couloir).
-    {
+    // DÉSACTIVÉ tant que la clé 121 (No Touch) n'est pas confirmée en jeu par
+    // le catalogue : ces carrés sont des blocs 1, solides si 121 ne marche pas,
+    // et ils peuvent traverser le couloir.
+    if (ENABLE_PARALLAX) {
         int const before = b.count();
         int j = rng.range(2, 8);
         while (j < N + 10) {

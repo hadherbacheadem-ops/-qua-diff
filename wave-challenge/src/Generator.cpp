@@ -32,8 +32,14 @@
 //   surfaces plates (glissade) et reste à au moins 1 ligne des pentes.
 
 namespace wavegen_debug {
+// Données du dernier niveau généré, pour le harnais de test Linux.
 struct Info {
     std::vector<int> y, F, C;
+    std::vector<int> speed;   // vitesse par colonne
+    std::vector<int> input;   // 1 = maintenu, 0 = relâché (input attendu par colonne)
+    std::vector<int> spam;    // 1 si la colonne vient d'un motif de spam
+    int bpm = 0;
+    int dual = 0, axis2 = 0, dualStart = 0, dualEnd = 0, wallStart = 0, wallEnd = 0, height = 0;
 };
 Info g_last;
 Info const& last() { return g_last; }
@@ -153,12 +159,13 @@ private:
     // portail dual à poser sur la prochaine colonne
     int m_pendingDual = 0;
     int m_pendingDualX = 0;
+    int m_maxSpeed = 4;
 
     int cols() const { return static_cast<int>(m_plan.cols.size()); }
     int lminReg() const { return lminRegular(m_diff, m_speed); }
 
     void push(Column c) {
-        c.k = c.k == 0 ? m_k : c.k;
+        c.k = m_k;
         c.mode = m_cur;
         c.targetLow = m_tLow;
         c.targetHigh = m_tHigh;
@@ -320,16 +327,18 @@ private:
             Column c;
             c.dy = 0;
             c.slide = kind;
+            bool sizeChange = false;
             if (i == portalAt) {
                 if (portalType == 1) {
                     c.sizePortal = m_k == 1 ? 1 : 2;
-                    c.k = m_k;
-                    m_k = 3 - m_k; // l'angle change pour la suite ; sans effet pendant la glissade
+                    sizeChange = true;
                 } else {
                     c.gravityPortal = m_flipped ? 2 : 1;
                 }
             }
             push(c);
+            // L'angle change pour la suite ; sans effet pendant la glissade.
+            if (sizeChange) m_k = 3 - m_k;
         }
         m_lastKind = kind;
         m_lastSlide = kind;
@@ -338,8 +347,15 @@ private:
     }
 
     bool slideRoomOk(Slide kind, int y, int lmin, int kExit) const {
-        if (kind == Slide::Floor) return y >= 0 && y + lmin * kExit <= m_hi && y <= m_H - 2;
-        return y >= 2 && y - lmin * kExit >= m_lo && y <= m_H;
+        // Dual : la wave du haut glisse sur la surface miroir ; le couloir
+        // symétrique exige une glissade au sol sous l'axe, au plafond au-dessus.
+        // Il faut aussi que le couloir puisse s'ouvrir quand la wave en repart
+        // (le sol ne bouge que si la wave est à >= 1 ligne de lui ET de son
+        // miroir) : 2y <= A2 - k - 1 au sol, 2y >= A2 + k + 1 au plafond.
+        int const A2 = m_plan.dual ? m_H : -1;
+        if (kind == Slide::Floor)
+            return y >= 0 && y + lmin * kExit <= m_hi && y <= m_H - 2 && (A2 < 0 || 2 * y <= A2 - kExit - 1);
+        return y >= 2 && y - lmin * kExit >= m_lo && y <= m_H && (A2 < 0 || 2 * y >= A2 + kExit + 1);
     }
 
     bool runPattern(PatternInstance const& inst, int stopCol);
@@ -422,10 +438,24 @@ bool PathBuilder::build() {
     setTargets(m_cur);
 
     if (dual) {
-        int const gap = paramsFor(WaveMode::Dual, m_diff).gap;
-        int const lo = gap / 2;
-        int y0 = std::max(7, lo + lmaxReg * m_k + 3);
-        y0 = (y0 + m_k - 1) / m_k * m_k; // atteignable depuis 0 par pas de k
+        // Couloir symétrique de 10 lignes au plus (visible en entier à l'écran),
+        // axe à y0 = 5. Bande de la wave : [1, 9], soit 8 lignes (6 utiles en
+        // mini, hauteurs paires). Vitesse plafonnée pour que le segment minimal
+        // tienne dans la bande.
+        int const y0 = 5;
+        int const band = m_k == 1 ? 8 : 6;
+        m_maxSpeed = -1;
+        for (int s = 0; s <= m_speed; ++s) {
+            if (lminRegular(m_diff, s) * m_k <= band) m_maxSpeed = s;
+        }
+        if (m_maxSpeed < 0) return false;
+        m_speed = std::min(m_speed, m_maxSpeed);
+        if (!m_cfg.speedChanges) m_maxSpeed = m_speed;
+        else {
+            for (int s = m_speed; s < 5; ++s) {
+                if (lminRegular(m_diff, s) * m_k <= band) m_maxSpeed = s;
+            }
+        }
         m_H = 2 * y0;
         m_plan.height = m_H;
         m_plan.dual = true;
@@ -508,6 +538,13 @@ bool PathBuilder::build() {
         if (!ok) return false;
     }
     if (m_y > m_H - 2) return false;
+    if (dual) {
+        // Glissade de sortie sous l'axe (le sol y est le bas du couloir symétrique).
+        int const y0 = m_plan.mirrorAxis2 / 2;
+        while (m_y > y0 - 1) {
+            if (!emitDiag(-1, 1, 1)) return false;
+        }
+    }
 
     m_tLow = 0;
     m_tHigh = paramsFor(m_cur, m_diff).gap;
@@ -516,6 +553,11 @@ bool PathBuilder::build() {
         c.slide = Slide::Floor;
         // Toujours finir en gravité normale.
         if (j == LEAD_OUT / 2 - 1 && m_flipped) c.gravityPortal = 2;
+        if (dual && j == LEAD_OUT / 2 - 1) {
+            m_plan.dualEnd = cols();
+            c.dualPortal = 2;
+            c.dualPortalX = 30 * cols() + 15;
+        }
         push(c);
     }
     return !m_flipped;
@@ -525,53 +567,43 @@ bool PathBuilder::build() {
 //
 // Hypothèse GD (à confirmer en jeu) : le portail dual jaune (286) fait
 // apparaître un 2e joueur à la position du 1er, avec la gravité inversée ; les
-// deux reçoivent le même input, donc leurs trajectoires sont symétriques par
-// rapport à la hauteur où le portail est touché. Le portail bleu (287) retire
-// le 2e joueur.
+// deux reçoivent le même input, donc tant qu'aucun ne touche rien, leurs
+// trajectoires sont symétriques. Le portail bleu (287) retire le 2e joueur.
 //
-// Géométrie : le plan décrit le couloir du BAS ; le couloir du haut est son
-// miroir par rapport à l'axe y0 (mirrorAxis2 = 2*y0). La wave monte jusqu'à
-// l'axe, le portail est au sommet (la wave du bas redescend, celle du haut
-// monte), un mur central (de C à 2*y0 - C) sépare les deux couloirs, puis la
-// wave remonte à l'axe où le portail bleu fusionne les deux joueurs.
-//
-// Le portail doit être touché AU SOMMET : touché plus tôt ou plus tard, l'axe
-// réel est plus bas que y0 et la wave du haut est décalée vers le mur. D'où :
-//   - centre du portail décalé de +32 unités (≈ demi-largeur joueur 15 +
-//     demi-largeur portail 17 ; 26 en mini) pour qu'il soit touché au sommet ;
-//   - marge plafond >= 2 lignes dans la partie avec mur (tolère ~0,5 ligne d'erreur d'axe).
-// Le portail de sortie est placé 15 unités AVANT le sommet : le toucher tôt ne
-// gêne pas (la wave du bas continue seule).
+// Géométrie : couloir PARTAGÉ symétrique par rapport à l'axe y0
+// (mirrorAxis2 = 2*y0) : sur [dualStart, dualEnd], C = 2*y0 - F. Le couloir du
+// haut (miroir du couloir du bas) est donc le MÊME couloir : pas de mur central,
+// les deux waves se croisent librement. Pourquoi pas de mur :
+//   - l'écran de GD montre ~10,7 lignes de haut ; avec un mur, les deux waves
+//     seraient trop loin l'une de l'autre pour rester visibles ensemble ;
+//   - l'axe réel est la hauteur du 2e joueur à son apparition : il dépend de
+//     l'endroit exact où le joueur touche le portail. On l'élimine :
+// Synchronisation exacte : le portail est posé dans un tunnel plat (sol F=0,
+// plafond 2*y0) assez long pour que la wave du haut le traverse entièrement
+// (2*y0/k colonnes). Quoi que fasse le joueur, les deux waves finissent collées
+// l'une au sol, l'autre au plafond : leurs hauteurs sont alors symétriques par
+// rapport à y0, exactement. Ensuite, le couloir étant symétrique, toute
+// collision (glissade) est symétrique aussi : la symétrie se conserve.
+// Sortie : portail bleu au milieu de la glissade finale au sol (la wave du bas
+// y est collée au sol, donc le touche à coup sûr).
 bool PathBuilder::buildDual(int length) {
     int const y0 = m_plan.mirrorAxis2 / 2;
-    int const gap = paramsFor(WaveMode::Dual, m_diff).gap;
-    int const lmin = lminReg();
-    int const open = std::max(lmin, (3 + m_k - 1) / m_k);
-
-    // Montée jusqu'à l'axe (couloir simple).
-    m_lo = 0;
-    m_hi = y0;
     m_portalsAllowed = false;
-    if (!emitDiag(1, y0 / m_k, std::min(lmin, y0 / m_k))) return false;
-    if (m_y != y0) return false;
 
-    // Portail dual au sommet + ouverture (descente sans mur central).
-    int const p = cols();
-    m_plan.dualStart = p;
-    m_pendingDual = 1;
-    m_pendingDualX = 30 * p + (m_k == 2 ? 26 : 32);
-    m_lo = gap / 2;
-    m_hi = y0 - 3;
-    {
-        int hiSave = m_hi;
-        m_hi = y0;
-        if (!emitDiag(-1, open, open)) return false;
-        m_hi = hiSave;
+    // Tunnel d'entrée : la glissade d'entrée continue, portail en colonne 1.
+    m_plan.dualStart = 1;
+    m_plan.cols[1].dualPortal = 1;
+    m_plan.cols[1].dualPortalX = 30 * 1 + 15;
+    int const tunnel = 2 * y0 / m_k + 3 - (LEAD_IN - 2);
+    for (int j = 0; j < tunnel; ++j) {
+        Column c;
+        c.slide = Slide::Floor;
+        push(c);
     }
-    if (m_y > y0 - 3) return false;
-    m_plan.dualWallStart = cols();
 
-    // Section dual : motifs sans glissade.
+    // Section dual : motifs, la wave reste dans la bande [y0-4, y0+4].
+    m_lo = y0 - 4;
+    m_hi = y0 + 4;
     int const startCol = cols();
     int const target = startCol + length;
     int prev = -1;
@@ -583,14 +615,16 @@ bool PathBuilder::buildDual(int length) {
         m_intensity = intensityAt(progress);
         bool const finale = progress >= 85;
         bool const forceBreath = !finale && m_timeUs - lastBreathUs > TIMINGS[m_diff].breathMs * 1000LL;
-        PatternInstance inst = nextPattern(m_rng, WaveMode::Dual, prev, m_intensity, false, forceBreath, finale);
+        PatternInstance inst = nextPattern(m_rng, WaveMode::Dual, prev, m_intensity, true, forceBreath, finale);
         if (m_cfg.speedChanges && progress > 0 && m_rng.chance(15)) {
             int lo2 = std::max(0, m_speed - 1);
-            int hi2 = std::min(4, m_speed + 1);
-            int s = m_rng.range(lo2, hi2 - 1);
-            if (s >= m_speed) ++s;
-            m_speed = s;
-            m_pendingSpeedPortal = true;
+            int hi2 = std::min(m_maxSpeed, m_speed + 1);
+            if (hi2 > lo2) {
+                int s = m_rng.range(lo2, hi2 - 1);
+                if (s >= m_speed) ++s;
+                m_speed = s;
+                m_pendingSpeedPortal = true;
+            }
         }
         if (inst.marquant || prev == static_cast<int>(Pattern::Breath)) m_pendingSection = true;
         m_pattern = static_cast<int>(inst.type);
@@ -599,50 +633,9 @@ bool PathBuilder::buildDual(int length) {
         if (inst.type == Pattern::Breath) lastBreathUs = m_timeUs;
         prev = static_cast<int>(inst.type);
     }
-
-    // Fermeture : remonter jusqu'à l'axe, en partant d'au moins max(lmin, 3 lignes) plus bas.
-    m_pattern = -1;
-    int const lminNow = lminReg();
-    int const needRise = std::max(lminNow, (3 + m_k - 1) / m_k);
-    if (!(m_lastKind == Slide::None && m_lastDir > 0)) {
-        // On descendait : continuer à descendre si la montée finale serait trop courte.
-        int const extra = needRise - (y0 - m_y) / m_k;
-        if (extra > 0) {
-            if (m_y - extra * m_k < 0) return false;
-            int loSave = m_lo;
-            m_lo = 0;
-            bool ok = emitDiag(-1, extra, 1);
-            m_lo = loSave;
-            if (!ok) return false;
-        }
-    }
-    {
-        int const rise = (y0 - m_y) / m_k;
-        if (rise <= 0 || m_y + rise * m_k != y0) return false;
-        // Durée depuis le dernier changement : la montée elle-même doit durer >= lmin
-        // si on vient de changer de sens.
-        if (!(m_lastKind == Slide::None && m_lastDir > 0) && rise < lminNow) return false;
-        int hiSave = m_hi;
-        m_hi = y0;
-        bool ok = emitDiag(1, rise, std::min(rise, lminNow));
-        m_hi = hiSave;
-        if (!ok) return false;
-    }
-    int const q = cols();
-    // Fin du mur : dernière frontière où la wave est à au moins 3 lignes sous l'axe.
-    int wallEnd = q;
-    while (wallEnd > m_plan.dualWallStart && m_plan.y[wallEnd] > y0 - 3) --wallEnd;
-    m_plan.dualWallEnd = wallEnd;
-    m_plan.dualEnd = q;
-    m_pendingDual = 2;
-    m_pendingDualX = 30 * q - 15;
-
-    // Après la fusion : redescendre jusqu'au sol (couloir simple).
-    m_lo = 0;
-    m_hi = m_H;
-    int const lminAfter = lminReg();
-    if (!emitDiag(-1, y0 / m_k, std::min(lminAfter, y0 / m_k))) return false;
-    return m_y == 0;
+    // La suite (descente puis glissade de sortie avec le portail bleu) est
+    // faite par build() ; la glissade finale doit être sous l'axe.
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -685,12 +678,25 @@ bool buildSurfaces(Rng& rng, Plan& plan) {
         return (i > 0 && cols[i - 1].slide == s) || (i < N && cols[i].slide == s);
     };
 
+    // Dual : à partir de dualStart, couloir symétrique C = A2 - F. Le sol doit
+    // donc laisser passer la wave et son miroir A2 - y.
+    int const A2 = plan.mirrorAxis2;
+    auto sym = [&](int i) { return plan.dual && i >= plan.dualStart; };
+
     // --- Sol ---
     std::vector<int> lo(N + 1), hi(N + 1);
     for (int i = 0; i <= N; ++i) {
         lo[i] = 0;
-        hi[i] = std::min(y[i], H - 2);
-        if (slideAt(i, Slide::Ceiling)) hi[i] = std::min(hi[i], y[i] - 2);
+        hi[i] = std::min({y[i], H - 2});
+        if (sym(i)) hi[i] = std::min({hi[i], A2 - y[i], A2 / 2 - 1});
+        if (slideAt(i, Slide::Ceiling)) {
+            hi[i] = std::min(hi[i], y[i] - 2);
+            if (sym(i)) {
+                // Plafond collé à la wave : sol imposé par la symétrie.
+                if (A2 - y[i] < lo[i] || A2 - y[i] > hi[i]) return false;
+                lo[i] = hi[i] = A2 - y[i];
+            }
+        }
         if (slideAt(i, Slide::Floor)) {
             if (y[i] < lo[i] || y[i] > hi[i]) return false;
             lo[i] = hi[i] = y[i];
@@ -701,6 +707,8 @@ bool buildSurfaces(Rng& rng, Plan& plan) {
         if (std::abs(f1 - f0) > 2) return false;
         if (f0 == f1) return true; // y >= F garanti par les bornes
         if (cols[j].slide == Slide::Floor) return false;
+        if (sym(j) && (cols[j].slide == Slide::Ceiling || A2 - f0 - y[j] < 1 || A2 - f1 - y[j + 1] < 1))
+            return false;
         return y[j] - f0 >= 1 && y[j + 1] - f1 >= 1;
     };
     int const W = H + 1;
@@ -731,6 +739,7 @@ bool buildSurfaces(Rng& rng, Plan& plan) {
     for (int i = 0; i <= N; ++i) {
         lo[i] = std::max(y[i], F[i] + 2);
         hi[i] = H;
+        if (sym(i)) lo[i] = hi[i] = A2 - F[i];
         if (slideAt(i, Slide::Ceiling)) {
             if (y[i] < lo[i] || y[i] > hi[i]) return false;
             lo[i] = hi[i] = y[i];
@@ -795,6 +804,35 @@ bool validateImpl(Plan const& plan) {
         if (F[j] != F[j + 1] && (y[j] - F[j] < 1 || y[j + 1] - F[j + 1] < 1)) return false;
         if (C[j] != C[j + 1] && (C[j] - y[j] < 1 || C[j + 1] - y[j + 1] < 1)) return false;
         if (std::abs(F[j + 1] - F[j]) > 2 || std::abs(C[j + 1] - C[j]) > 2) return false;
+        if (c.sizePortal != 0 && c.slide == Slide::None) return false;
+        if (c.gravityPortal != 0 && c.slide == Slide::None) return false;
+    }
+    if (!plan.cols.empty() && plan.cols.back().gravityFlipped) return false;
+    if (plan.dual) {
+        int const A2 = plan.mirrorAxis2;
+        if (A2 <= 0 || plan.height != A2) return false;
+        int const p = plan.dualStart, q = plan.dualEnd;
+        if (!(0 < p && p < q && q < N)) return false;
+        if (plan.cols[p].dualPortal != 1 || plan.cols[q].dualPortal != 2) return false;
+        // Couloir symétrique jusqu'au bout.
+        for (int i = p; i <= N; ++i) {
+            if (C[i] != A2 - F[i]) return false;
+        }
+        // Tunnel de synchronisation : glissade au sol, plafond à A2, assez
+        // longue pour que la wave du haut atteigne le plafond.
+        int const k = plan.cols[p].k;
+        int const need = A2 / k + 2;
+        if (p + need > N) return false;
+        for (int j = p; j <= p + need; ++j) {
+            if (plan.cols[j].slide != Slide::Floor || F[j] != 0) return false;
+        }
+        // Sortie : glissade au sol sous l'axe.
+        if (plan.cols[q].slide != Slide::Floor || 2 * y[q] >= A2) return false;
+        for (int j = p; j <= q; ++j) {
+            auto const& c = plan.cols[j];
+            if (c.sizePortal || c.gravityPortal) return false;
+            if (j != p && j != q && c.dualPortal) return false;
+        }
     }
     return true;
 }
@@ -804,7 +842,22 @@ bool validateImpl(Plan const& plan) {
 bool validate(Plan const& plan) { return validateImpl(plan); }
 
 bool buildPlan(WaveConfig const& cfg, Rng& rng, Plan& plan) {
-    if (!buildPath(cfg, rng, plan)) return false;
+    // Chanson : imposée, sinon tirée parmi celles au tempo connu (synchro
+    // active) ou parmi toutes.
+    if (cfg.songID >= 0) {
+        plan.songID = std::clamp(cfg.songID, 0, OFFICIAL_SONG_COUNT - 1);
+    } else if (cfg.musicSync) {
+        int known[OFFICIAL_SONG_COUNT];
+        int n = 0;
+        for (int i = 0; i < OFFICIAL_SONG_COUNT; ++i) {
+            if (officialSong(i).bpm > 0) known[n++] = i;
+        }
+        plan.songID = n > 0 ? known[rng.range(0, n - 1)] : rng.range(0, OFFICIAL_SONG_COUNT - 1);
+    } else {
+        plan.songID = rng.range(0, OFFICIAL_SONG_COUNT - 1);
+    }
+    PathBuilder builder(cfg, rng, plan);
+    if (!builder.build()) return false;
     if (!buildSurfaces(rng, plan)) return false;
     return validate(plan);
 }
@@ -819,8 +872,6 @@ bool tryGenerate(WaveConfig const& cfg, uint32_t attemptSeed, WaveLevel& out) {
     Rng rng(attemptSeed);
     Plan plan;
     if (!buildPlan(cfg, rng, plan)) return false;
-    plan.songID = cfg.songID >= 0 ? std::clamp(cfg.songID, 0, OFFICIAL_SONG_COUNT - 1)
-                                  : rng.range(0, OFFICIAL_SONG_COUNT - 1);
     out = WaveLevel{};
     renderLevel(cfg, plan, rng, out);
     out.songID = plan.songID;
@@ -847,7 +898,27 @@ bool tryGenerate(WaveConfig const& cfg, uint32_t attemptSeed, WaveLevel& out) {
         if (c.dualPortal == 2) out.preview.markers.push_back({j, WaveMarker::DualOff});
     }
     out.estimatedSeconds = static_cast<int>(seconds + 0.5);
-    wavegen_debug::g_last = {plan.y, plan.F, plan.C};
+    {
+        auto& d = wavegen_debug::g_last;
+        d = {};
+        d.y = plan.y;
+        d.F = plan.F;
+        d.C = plan.C;
+        for (auto const& c : plan.cols) {
+            d.speed.push_back(c.speed);
+            bool up = c.dy > 0 || (c.dy == 0 && c.slide == Slide::Ceiling);
+            d.input.push_back((up != c.gravityFlipped) ? 1 : 0);
+            d.spam.push_back(c.pattern == 7 ? 1 : 0);
+        }
+        d.bpm = plan.bpm;
+        d.dual = plan.dual;
+        d.axis2 = plan.mirrorAxis2;
+        d.dualStart = plan.dualStart;
+        d.dualEnd = plan.dualEnd;
+        d.wallStart = plan.dualWallStart;
+        d.wallEnd = plan.dualWallEnd;
+        d.height = plan.height;
+    }
     return true;
 }
 
@@ -871,7 +942,7 @@ char const* waveModeDescription(WaveMode mode) {
     switch (mode) {
         case WaveMode::Spam: return "Changements de direction très rapprochés dans un couloir serré.";
         case WaveMode::Unorthodox:
-            return "Glissades au sol et au plafond, couloir de largeur variable, changements de taille.";
+            return "Glissades, couloir de largeur variable, changements de taille et de gravité.";
         case WaveMode::Mixed: return "Enchaîne des sections Classique, Spam et Unorthodox.";
         case WaveMode::Dual: return "Deux waves en miroir dans des couloirs symétriques.";
         default: return "Couloir régulier qui ondule, avec des segments de longueur variée.";

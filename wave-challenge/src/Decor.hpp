@@ -23,6 +23,9 @@ constexpr int ALPHA_TRIGGER_ID = 1007; // gd.py enums.py TriggerType.ALPHA
 constexpr int ZOOM_TRIGGER_ID = 1913;
 constexpr int ZOOM_KEY = 371;
 constexpr bool ENABLE_CAMERA_ZOOM = false;
+// Décor de fond en parallaxe : désactivé tant que la clé 121 (No Touch) n'est pas
+// confirmée en jeu (voir le catalogue), car il utilise des blocs 1.
+constexpr bool ENABLE_PARALLAX = false;
 
 // Canaux de couleur utilisés par les niveaux générés.
 constexpr int CH_ACCENT = 1; // surface du couloir (néon)

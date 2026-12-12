@@ -64,7 +64,6 @@ void PreviewNode::setPreview(WavePreview const& p) {
     int top = p.height;
     for (int i = 0; i <= n; ++i) {
         top = std::max(top, p.ceil[i]);
-        if (p.dual) top = std::max(top, mirror(p.floor[i]));
     }
     top += 1;
 
@@ -93,16 +92,11 @@ void PreviewNode::setPreview(WavePreview const& p) {
         float const cA = static_cast<float>(p.ceil[a]), cB = static_cast<float>(p.ceil[b]);
         float const t = static_cast<float>(top);
         quad(a, b, 0.f, fA, 0.f, fB); // sous le sol
+        // Dual : un seul couloir symétrique (C = axe2 - F), les deux waves s'y
+        // croisent. On dessine en plus la trajectoire miroir de la wave du haut.
+        quad(a, b, cA, t, cB, t); // au-dessus du plafond
         if (inDual(a)) {
-            float const mcA = static_cast<float>(mirror(p.ceil[a])), mcB = static_cast<float>(mirror(p.ceil[b]));
-            float const mfA = static_cast<float>(mirror(p.floor[a])), mfB = static_cast<float>(mirror(p.floor[b]));
-            quad(a, b, cA, mcA, cB, mcB); // mur central
-            quad(a, b, mfA, t, mfB, t);   // au-dessus du couloir miroir
-            m_draw->drawSegment(pt(a, mcA), pt(b, mcB), edgeR, edge);
-            m_draw->drawSegment(pt(a, mfA), pt(b, mfB), edgeR, edge);
             m_draw->drawSegment(pt(a, static_cast<float>(mirror(p.y[a]))), pt(b, static_cast<float>(mirror(p.y[b]))), 0.5f, path);
-        } else {
-            quad(a, b, cA, t, cB, t); // au-dessus du plafond
         }
         m_draw->drawSegment(pt(a, fA), pt(b, fB), edgeR, edge);
         m_draw->drawSegment(pt(a, cA), pt(b, cB), edgeR, edge);

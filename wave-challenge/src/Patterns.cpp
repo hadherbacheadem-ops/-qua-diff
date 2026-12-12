@@ -91,6 +91,7 @@ PatternInstance nextPattern(Rng& rng, WaveMode mode, int previous, int intensity
     PatternInstance out;
     out.type = type;
     auto& s = out.segs;
+    s.reserve(32); // évite aussi un faux positif -Wstringop-overflow de GCC 13
     switch (type) {
         case Pattern::Staircase: {
             int pairs = rng.range(3, 5);
