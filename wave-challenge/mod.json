@@ -8,25 +8,10 @@
 	},
 	"id": "adem.random-wave-challenges",
 	"name": "Random Wave Challenges",
-	"version": "v0.1.0",
+	"version": "v0.2.0",
 	"developer": "Adem",
-	"description": "Génère des wave challenges aléatoires à l'infini.",
+	"description": "Génère des wave challenges aléatoires à l'infini : classique, spam, unorthodox, mixte.",
 	"settings": {
-		"difficulty": {
-			"type": "string",
-			"name": "Difficulté",
-			"description": "Règle la largeur du couloir et la fréquence des changements de direction.",
-			"default": "Normal",
-			"one-of": ["Facile", "Normal", "Difficile", "Extrême"]
-		},
-		"length": {
-			"type": "int",
-			"name": "Longueur (blocs)",
-			"default": 150,
-			"min": 30,
-			"max": 2000,
-			"control": { "slider": true, "input": true }
-		},
 		"height": {
 			"type": "int",
 			"name": "Hauteur max (blocs)",
@@ -35,37 +20,6 @@
 			"min": 4,
 			"max": 20,
 			"control": { "slider": true, "input": true }
-		},
-		"mini": {
-			"type": "bool",
-			"name": "Mini wave",
-			"default": false
-		},
-		"speed": {
-			"type": "string",
-			"name": "Vitesse de départ",
-			"default": "1x",
-			"one-of": ["0.5x", "1x", "2x", "3x", "4x"]
-		},
-		"speed-changes": {
-			"type": "bool",
-			"name": "Changements de vitesse",
-			"description": "Ajoute des portails de vitesse aléatoires dans le couloir.",
-			"default": false
-		},
-		"random-colors": {
-			"type": "bool",
-			"name": "Couleurs aléatoires",
-			"default": true
-		},
-		"seed": {
-			"type": "int",
-			"name": "Seed",
-			"description": "0 = aléatoire. Une seed fixe redonne exactement le même niveau avec les mêmes réglages.",
-			"default": 0,
-			"min": 0,
-			"max": 999999999,
-			"control": { "arrows": false, "slider": false, "input": true }
 		},
 		"y-offset": {
 			"type": "int",
