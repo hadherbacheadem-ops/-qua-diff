@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "RhythmAnalysis.hpp"
+
 // API publique du générateur de wave challenges. Aucune dépendance à Geode ni
 // à GD : le générateur produit une chaîne de niveau GD (non compressée) et des
 // données d'aperçu. Testable sous Linux sans le jeu.
@@ -13,9 +15,10 @@ enum class WaveMode {
     Spam = 1,       // changements de direction très rapprochés, couloir serré
     Unorthodox = 2, // glissades, largeur variable, portails de taille et de gravité
     Mixed = 3,      // enchaîne des sections des modes précédents
-    Dual = 4,       // deux waves en miroir (portail dual), couloirs symétriques
+    Dual = 4,       // deux waves en miroir (portail dual), couloir symétrique
+    Rhythm = 5,     // trajectoire calquée sur les attaques de la musique (analyse audio)
 };
-constexpr int WAVE_MODE_COUNT = 5;
+constexpr int WAVE_MODE_COUNT = 6;
 
 struct WaveConfig {
     WaveMode mode = WaveMode::Classic;
@@ -27,6 +30,12 @@ struct WaveConfig {
     bool speedChanges = false; // portails de vitesse aléatoires
     bool musicSync = true;     // changements de direction calés sur le tempo de la chanson
     int songID = -1;           // piste officielle 0..20 ; -1 = choisie par le générateur
+    int customSongID = 0;      // > 0 : musique Newgrounds / bibliothèque (m_songID) ; prioritaire sur songID
+    // Mode Rythme : analyse de la musique jouée (obligatoire pour ce mode ;
+    // sans elle, le générateur se rabat sur Classique avec usedFallback).
+    // Pointeur non possédé, valide pendant l'appel à generateWaveLevel.
+    RhythmAnalysis const* rhythm = nullptr;
+    int rhythmOffsetMs = 0;    // décalage de calage audio/visuel (+ = les virages arrivent plus tard)
     uint32_t seed = 1;
     int yOffset = 0;           // décalage vertical global (unités GD, 30 = 1 bloc)
 };
@@ -65,6 +74,7 @@ struct WaveLevel {
     std::string levelString; // chaîne de niveau brute : "header;obj;obj;..."
     int objectCount = 0;
     int songID = 0;          // piste officielle (m_audioTrack), 0..20
+    int customSongID = 0;    // > 0 : musique custom à mettre dans m_songID
     std::string songName;    // nom de la chanson officielle
     int bpm = 0;             // tempo utilisé pour la synchro (0 = pas de synchro)
     bool usedFallback = false; // true si la génération a dû se rabattre sur un mode plus simple
