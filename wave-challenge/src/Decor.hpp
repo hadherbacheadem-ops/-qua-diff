@@ -7,7 +7,6 @@
 #include "LevelPlan.hpp"
 
 #include <cstdint>
-#include <cstdio>
 #include <string>
 
 namespace wavegen {
@@ -102,10 +101,16 @@ inline std::string asciiOnly(std::string const& in) {
     return out;
 }
 
+// Nombre à 2 décimales avec un point, sans printf : printf suit la locale du
+// système et écrirait « 0,30 » sur un appareil en français, ce qui casserait
+// la chaîne de niveau (séparée par des virgules).
 inline std::string fmtFloat(double v) {
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.2f", v);
-    return buf;
+    long long hundredths = static_cast<long long>(v * 100.0 + (v >= 0 ? 0.5 : -0.5));
+    std::string sign = hundredths < 0 ? "-" : "";
+    if (hundredths < 0) hundredths = -hundredths;
+    long long const whole = hundredths / 100;
+    int const frac = static_cast<int>(hundredths % 100);
+    return sign + std::to_string(whole) + "." + (frac < 10 ? "0" : "") + std::to_string(frac);
 }
 
 // Coin où se trouve l'angle droit (partie pleine) d'une pente 289.
