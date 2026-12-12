@@ -4,8 +4,14 @@
 #include <Geode/binding/SongInfoObject.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <ctime>
 #include <random>
+
+#include "Rating.hpp"
+#include "ShareCode.hpp"
+#include "Stats.hpp"
+#include "Strings.hpp"
 
 using namespace geode::prelude;
 
@@ -24,8 +30,29 @@ int s_currentDailyKey = 0;
 bool s_autoStart = false;
 bool s_launching = false;
 
+// Niveau en cours : config (sans pointeur d'analyse), code de partage, sections.
+WaveConfig s_currentConfig;
+std::string s_currentCode;
+int s_currentSections = 0;
+bool s_currentAdaptive = false;  // la cote est en jeu sur ce niveau
+bool s_ratingResolved = false;   // gain ou perte déjà appliqué
+int s_levelDeaths = 0;           // morts hors entraînement sur ce niveau
+Ref<GJGameLevel> s_savedCopy;    // copie dans « mes niveaux » de ce niveau
+Ref<GJGameLevel> s_editorLevel;  // à ouvrir dans l'éditeur au retour
+
+// Temps de jeu.
+bool s_playing = false;
+std::chrono::steady_clock::time_point s_playStart;
+
+// Carte des morts (fichier deaths.txt du dossier de sauvegarde).
+DeathStore s_deathStore;
+bool s_deathsLoaded = false;
+bool s_deathsDirty = false;
+
 Proposal s_proposal;
 uint32_t s_randomSeed = 0; // seed aléatoire de la proposition (si aucune seed saisie)
+bool s_override = false;   // proposition imposée par un code de partage
+WaveConfig s_overrideConfig;
 
 // Survie.
 bool s_survivalActive = false;
@@ -54,13 +81,51 @@ WaveConfig baseConfig() {
     WaveConfig cfg;
     cfg.height = static_cast<int>(Mod::get()->getSettingValue<int64_t>("height"));
     cfg.yOffset = static_cast<int>(Mod::get()->getSettingValue<int64_t>("y-offset"));
+    cfg.theme = selectedTheme();
+    cfg.reduceFlashes = reduceFlashes();
+    cfg.startPositions = true;
     return cfg;
+}
+
+// Mode Rythme : la chanson doit être fixée (la seed choisit la chanson
+// officielle quand « hasard » est sélectionné) et son analyse chargée.
+void resolveRhythm(WaveConfig& cfg) {
+    cfg.rhythm = nullptr;
+    if (cfg.mode != WaveMode::Rhythm) return;
+    if (cfg.customSongID <= 0 && cfg.songID < 0) cfg.songID = static_cast<int>(mix(cfg.seed) % SONG_COUNT);
+    SongRef const song = cfg.customSongID > 0 ? SongRef{true, cfg.customSongID} : SongRef{false, cfg.songID};
+    if (!loadedAnalysis(song)) loadAnalysisFromDisk(song);
+    cfg.rhythm = loadedAnalysis(song);
+}
+
+asp::fs::Path deathFile() { return Mod::get()->getSaveDir() / "deaths.txt"; }
+
+void loadDeaths() {
+    if (s_deathsLoaded) return;
+    s_deathsLoaded = true;
+    auto res = file::readString(deathFile());
+    if (!res.isOk()) return;
+    if (!s_deathStore.parse(std::move(res).unwrap())) log::warn("deaths.txt : format inconnu, ignore");
+}
+
+void saveDeaths() {
+    if (!s_deathsDirty) return;
+    s_deathsDirty = false;
+    auto written = file::writeString(deathFile(), s_deathStore.serialize());
+    if (written.isErr()) log::warn("deaths.txt non ecrit");
+}
+
+void setRating(int value) {
+    int const r = rating::clampRating(value);
+    setSavedInt("rating", r);
+    stats::onRatingChanged(r);
 }
 
 WaveConfig menuConfig(uint32_t seed) {
     WaveConfig cfg = baseConfig();
     cfg.mode = static_cast<WaveMode>(selectedMode());
     cfg.difficulty = selectedDifficulty();
+    if (selectedDifficultyChoice() == UI_DIFFICULTY_ADAPTIVE) cfg.skill = currentRating();
     cfg.length = LENGTH_VALUES[selectedLengthIndex()];
     cfg.mini = selectedMini();
     cfg.speed = selectedSpeed();
@@ -71,23 +136,17 @@ WaveConfig menuConfig(uint32_t seed) {
     // Musique custom (si téléchargée) : prioritaire sur la chanson officielle.
     cfg.customSongID = activeCustomSong();
     cfg.rhythmOffsetMs = selectedRhythmOffset();
-    if (cfg.mode == WaveMode::Rhythm) {
-        // L'analyse dépend de la chanson : elle doit être fixée ici (la seed
-        // choisit la chanson officielle quand « hasard » est sélectionné).
-        if (cfg.customSongID <= 0 && cfg.songID < 0) cfg.songID = static_cast<int>(mix(seed) % SONG_COUNT);
-        SongRef const song = cfg.customSongID > 0 ? SongRef{true, cfg.customSongID} : SongRef{false, cfg.songID};
-        if (!loadedAnalysis(song)) loadAnalysisFromDisk(song);
-        cfg.rhythm = loadedAnalysis(song);
-    }
+    resolveRhythm(cfg);
     return cfg;
 }
 
 std::string modeLabel(WaveMode mode) {
-    return displayText(waveModeName(mode));
+    return modeName(static_cast<int>(mode));
 }
 
 // Crée le niveau temporaire et lance le PlayLayer.
-void launch(WaveConfig const& cfg, WaveLevel const& result, SessionKind kind, std::string const& name) {
+void launch(WaveConfig const& cfg, WaveLevel const& result, SessionKind kind, std::string const& name,
+            bool adaptive = false) {
     if (s_launching) return;
     s_launching = true;
 
@@ -119,11 +178,23 @@ void launch(WaveConfig const& cfg, WaveLevel const& result, SessionKind kind, st
     s_currentSeed = cfg.seed;
     s_currentMode = static_cast<int>(cfg.mode);
     s_currentCompleted = false;
+    s_currentConfig = cfg;
+    s_currentConfig.rhythm = nullptr;
+    s_currentConfig.customSongID = custom;
+    s_currentCode = kind == SessionKind::Catalogue ? std::string() : shareCode(s_currentConfig);
+    s_currentSections = static_cast<int>(result.sectionColumns.size());
+    s_currentAdaptive = adaptive && kind == SessionKind::Normal;
+    s_ratingResolved = false;
+    s_levelDeaths = 0;
+    s_savedCopy = nullptr;
+    s_editorLevel = nullptr;
 
     CCDirector::get()->replaceScene(CCTransitionFade::create(0.5f, PlayLayer::scene(level, false)));
 
     if (result.usedFallback) {
-        Notification::create("Generation simplifiee : mode plus simple utilise", NotificationIcon::Info)->show();
+        Notification::create(tr("Generation simplifiee : mode plus simple utilise",
+                                "Simplified generation: an easier mode was used"),
+                             NotificationIcon::Info)->show();
     }
 }
 
@@ -176,7 +247,14 @@ void setSavedInt(std::string const& key, int value) {
 }
 
 int selectedMode() { return savedInt("mode", 0, 0, WAVE_MODE_COUNT - 1); }
-int selectedDifficulty() { return savedInt("difficulty", 1, 0, DIFFICULTY_COUNT - 1); }
+int selectedDifficultyChoice() { return savedInt("difficulty", 1, 0, UI_DIFFICULTY_COUNT - 1); }
+int selectedDifficulty() {
+    int const choice = selectedDifficultyChoice();
+    if (choice == UI_DIFFICULTY_ADAPTIVE) return std::min(DIFFICULTY_COUNT - 1, currentRating() / 100);
+    return choice;
+}
+int selectedTheme() { return savedInt("theme", 0, 0, WAVE_THEME_COUNT - 1); }
+bool reduceFlashes() { return savedInt("reduce-flashes", 0, 0, 1) != 0; }
 int selectedLengthIndex() { return savedInt("length-index", 1, 0, LENGTH_COUNT - 1); }
 int selectedSpeed() { return savedInt("speed", 1, 0, SPEED_COUNT - 1); }
 bool selectedMini() { return savedInt("mini", 0, 0, 1) != 0; }
@@ -220,7 +298,7 @@ std::string customSongName(int id) {
             }
         }
     }
-    return fmt::format("Musique {}", id);
+    return fmt::format("{} {}", tr("Musique", "Song"), id);
 }
 
 std::string displayText(std::string const& in) {
@@ -287,12 +365,23 @@ uint32_t parseSeed(std::string const& text) {
 }
 
 void refreshProposal() {
-    uint32_t seed = parseSeed(selectedSeedText());
-    if (seed == 0) {
-        if (s_randomSeed == 0) s_randomSeed = randomSeed();
-        seed = s_randomSeed;
+    if (s_override) {
+        WaveConfig cfg = s_overrideConfig;
+        cfg.reduceFlashes = reduceFlashes();
+        cfg.rhythmOffsetMs = selectedRhythmOffset();
+        cfg.yOffset = baseConfig().yOffset;
+        resolveRhythm(cfg);
+        s_proposal.config = cfg;
+        s_proposal.adaptive = false;
+    } else {
+        uint32_t seed = parseSeed(selectedSeedText());
+        if (seed == 0) {
+            if (s_randomSeed == 0) s_randomSeed = randomSeed();
+            seed = s_randomSeed;
+        }
+        s_proposal.config = menuConfig(seed);
+        s_proposal.adaptive = selectedDifficultyChoice() == UI_DIFFICULTY_ADAPTIVE;
     }
-    s_proposal.config = menuConfig(seed);
     s_proposal.level = generateWaveLevel(s_proposal.config);
     s_proposal.valid = true;
 }
@@ -309,6 +398,7 @@ bool proposalNeedsAnalysis() {
 }
 
 void rerollProposal() {
+    s_override = false;
     s_randomSeed = randomSeed();
     setSelectedSeedText("");
     refreshProposal();
@@ -327,12 +417,13 @@ bool playProposal() {
     if (s_survivalActive) endSurvival(false);
     auto const& p = proposal();
     launch(p.config, p.level, SessionKind::Normal,
-           fmt::format("Wave #{} {}", p.config.seed, modeLabel(p.config.mode)));
+           fmt::format("Wave #{} {}", p.config.seed, modeLabel(p.config.mode)), p.adaptive);
     return true;
 }
 
 bool playNextNormal() {
     if (s_launching) return true;
+    s_override = false;
     s_randomSeed = randomSeed();
     setSelectedSeedText("");
     refreshProposal();
@@ -347,7 +438,8 @@ void startDaily() {
     auto level = generateWaveLevel(cfg);
     s_currentDailyKey = key;
     launch(cfg, level, SessionKind::Daily,
-           fmt::format("Defi du {:02}/{:02} {}", key % 100, (key / 100) % 100, modeLabel(cfg.mode)));
+           fmt::format("{} {:02}/{:02} {}", tr("Defi du", "Daily"), key % 100, (key / 100) % 100,
+                       modeLabel(cfg.mode)));
 }
 
 void startSurvival() {
@@ -365,7 +457,7 @@ void playSurvivalStage() {
     auto cfg = survivalConfig(s_survivalStage);
     auto level = generateWaveLevel(cfg);
     launch(cfg, level, SessionKind::Survival,
-           fmt::format("Survie - etape {} {}", s_survivalStage, modeLabel(cfg.mode)));
+           fmt::format("{} {} {}", tr("Survie - etape", "Survival - stage"), s_survivalStage, modeLabel(cfg.mode)));
 }
 
 void playCatalogue() {
@@ -390,29 +482,137 @@ bool isGenerated(GJGameLevel* level) {
 
 uint32_t currentSeed() { return s_currentSeed; }
 
-void saveCurrentToMyLevels() {
-    if (!s_current) return;
+GJGameLevel* saveCurrentToMyLevels() {
+    if (!s_current) return nullptr;
+    if (s_savedCopy) return s_savedCopy.data(); // déjà sauvegardé pendant cette partie
     auto saved = GameLevelManager::sharedState()->createNewLevel();
-    if (!saved) return;
+    if (!saved) return nullptr;
     saved->m_levelName = s_current->m_levelName;
     saved->m_levelString = s_current->m_levelString;
     saved->m_audioTrack = s_current->m_audioTrack;
     saved->m_songID = s_current->m_songID;
     saved->m_songIDs = s_current->m_songIDs;
+    s_savedCopy = saved;
+    std::string const name = s_current->m_levelName;
     Notification::create(
-        fmt::format("{} ajoute a tes niveaux crees", std::string(s_current->m_levelName)),
+        english() ? fmt::format("{} added to your created levels", name)
+                  : fmt::format("{} ajoute a tes niveaux crees", name),
         NotificationIcon::Success
     )->show();
+    return saved;
 }
+
+bool requestOpenInEditor() {
+    auto saved = saveCurrentToMyLevels();
+    if (!saved) return false;
+    s_editorLevel = saved;
+    return true;
+}
+
+GJGameLevel* consumeEditorLevel() {
+    GJGameLevel* level = s_editorLevel.data();
+    if (level) level->retain(); // garde-le vivant au-delà du reset du Ref
+    s_editorLevel = nullptr;
+    if (level) level->autorelease();
+    return level;
+}
+
+int currentSectionCount() { return s_currentSections; }
 
 void copySeedToClipboard(uint32_t seed) {
     if (seed == 0) return;
     auto text = std::to_string(seed);
     if (utils::clipboard::write(text)) {
-        Notification::create(fmt::format("Seed {} copiee", text), NotificationIcon::Success)->show();
+        Notification::create(fmt::format("{} {}", tr("Seed copiee :", "Seed copied:"), text),
+                             NotificationIcon::Success)->show();
     } else {
-        Notification::create("Impossible de copier la seed", NotificationIcon::Error)->show();
+        Notification::create(tr("Impossible de copier la seed", "Could not copy the seed"),
+                             NotificationIcon::Error)->show();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Codes de partage
+
+std::string shareCode(WaveConfig const& cfg) { return encodeShareCode(cfg); }
+
+std::string proposalShareCode() { return shareCode(proposal().config); }
+
+std::string currentShareCode() { return s_currentCode; }
+
+bool applyShareCode(std::string const& text) {
+    WaveConfig cfg = baseConfig();
+    if (!decodeShareCode(text, cfg)) return false;
+
+    // Reflète le code dans les options du menu (au plus près) ; la proposition
+    // reste exactement celle du code tant qu'aucune option ne change.
+    setSavedInt("mode", static_cast<int>(cfg.mode));
+    if (cfg.skill < 0) setSavedInt("difficulty", cfg.difficulty);
+    for (int i = 0; i < LENGTH_COUNT; ++i) {
+        if (LENGTH_VALUES[i] == cfg.length) setSavedInt("length-index", i);
+    }
+    setSavedInt("speed", cfg.speed);
+    setSavedInt("mini", cfg.mini ? 1 : 0);
+    setSavedInt("speed-changes", cfg.speedChanges ? 1 : 0);
+    setSavedInt("music-sync", cfg.musicSync ? 1 : 0);
+    if (cfg.customSongID > 0) {
+        setSelectedCustomSong(cfg.customSongID);
+    } else {
+        setSelectedCustomSong(0);
+        setSavedInt("song", std::clamp(cfg.songID, -1, SONG_COUNT - 1));
+        cfg.songID = std::clamp(cfg.songID, -1, SONG_COUNT - 1);
+    }
+    setSavedInt("theme", cfg.theme);
+    setSelectedSeedText(std::to_string(cfg.seed));
+
+    s_overrideConfig = cfg;
+    s_override = true;
+    refreshProposal();
+    return true;
+}
+
+bool hasCodeOverride() { return s_override; }
+
+void clearCodeOverride() { s_override = false; }
+
+void copyShareCode(std::string const& code) {
+    if (code.empty()) return;
+    if (utils::clipboard::write(code)) {
+        Notification::create(fmt::format("{} {}", tr("Code copie :", "Code copied:"), code),
+                             NotificationIcon::Success)->show();
+    } else {
+        Notification::create(tr("Impossible de copier le code", "Could not copy the code"),
+                             NotificationIcon::Error)->show();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cote
+
+int currentRating() { return savedInt("rating", rating::START, rating::MIN, rating::MAX); }
+
+std::string ratingLabel(int r) {
+    r = rating::clampRating(r);
+    int const lo = std::min(3, r / 100);
+    int const rem = r - lo * 100;
+    std::string where;
+    if (r >= 300 || rem <= 10) {
+        where = fmt::format("~ {}", difficultyName(lo));
+    } else if (rem >= 90) {
+        where = fmt::format("~ {}", difficultyName(lo + 1));
+    } else {
+        where = english() ? fmt::format("between {} and {}", difficultyName(lo), difficultyName(lo + 1))
+                          : fmt::format("entre {} et {}", difficultyName(lo), difficultyName(lo + 1));
+    }
+    return fmt::format("{} {} - {}", tr("Cote :", "Rating:"), r, where);
+}
+
+// ---------------------------------------------------------------------------
+// Carte des morts
+
+LevelDeaths const* deathsFor(std::string const& code) {
+    loadDeaths();
+    return s_deathStore.find(code);
 }
 
 void requestAutoStart() { s_autoStart = true; }
@@ -426,8 +626,19 @@ bool consumeAutoStart() {
 // ---------------------------------------------------------------------------
 // Événements
 
-void onAttemptDeath(int percent, bool practice) {
+void onAttemptDeath(int percent, bool practice, int column) {
+    if (!s_currentCode.empty()) {
+        loadDeaths();
+        s_deathStore.recordDeath(s_currentCode, column, practice);
+        s_deathsDirty = true;
+    }
     if (practice) return;
+    stats::onDeath();
+    ++s_levelDeaths;
+    if (s_currentAdaptive && !s_ratingResolved && s_levelDeaths >= rating::FAIL_DEATHS) {
+        s_ratingResolved = true;
+        setRating(rating::afterLoss(currentRating()));
+    }
     if (s_kind == SessionKind::Daily) {
         auto key = fmt::format("daily-{}-best", s_currentDailyKey);
         if (percent > savedInt(key, 0, 0, 100)) setSavedInt(key, std::clamp(percent, 0, 100));
@@ -445,18 +656,65 @@ void onLevelCompleted(bool practice) {
     auto key = fmt::format("completed-{}", s_currentMode);
     setSavedInt(key, completedCount(s_currentMode) + 1);
 
+    if (!s_currentCode.empty()) {
+        loadDeaths();
+        s_deathStore.recordCompletion(s_currentCode);
+        s_deathsDirty = true;
+        saveDeaths();
+    }
+
+    // Cote avant les stats (succès « Cote 200 »).
+    if (s_currentAdaptive && !s_ratingResolved) {
+        s_ratingResolved = true;
+        setRating(rating::afterWin(currentRating(), s_levelDeaths));
+    }
+
+    auto const& cfg = s_currentConfig;
+    stats::Completion c;
+    c.mode = s_currentMode;
+    c.skill = cfg.skill >= 0 ? cfg.skill : cfg.difficulty * 100;
+    c.bucket = s_currentAdaptive ? UI_DIFFICULTY_ADAPTIVE : std::min(3, c.skill / 100);
+    c.deaths = s_levelDeaths;
+    c.length = cfg.length;
+    c.speed = cfg.speed;
+    c.customSong = cfg.customSongID > 0;
+    stats::onCompletion(c);
+
     if (s_kind == SessionKind::Daily) {
         setSavedInt(fmt::format("daily-{}-best", s_currentDailyKey), 100);
         setSavedInt(fmt::format("daily-{}-done", s_currentDailyKey), 1);
+        stats::onDailyCompleted(s_currentDailyKey);
     } else if (s_kind == SessionKind::Survival && s_survivalActive) {
         ++s_survivalStage; // étape franchie : la suivante sera lancée par l'écran de fin
+        stats::onSurvivalStageCleared(s_survivalStage - 1);
     }
 }
 
 void onLeftGeneratedLevel() {
+    onPlayStopped();
     // Quitter une partie de survie sans passer par « étape suivante » = abandon.
     if (s_kind == SessionKind::Survival && s_survivalActive && !s_autoStart) endSurvival(false);
+    // Adaptatif : quitter sans finir après au moins une mort = échec.
+    if (s_currentAdaptive && !s_currentCompleted && !s_ratingResolved && s_levelDeaths >= 1) {
+        s_ratingResolved = true;
+        setRating(rating::afterLoss(currentRating()));
+    }
+    saveDeaths();
     s_kind = SessionKind::None;
+}
+
+void onPlayStarted() {
+    onPlayStopped();
+    s_playing = true;
+    s_playStart = std::chrono::steady_clock::now();
+}
+
+void onPlayStopped() {
+    if (!s_playing) return;
+    s_playing = false;
+    auto const elapsed = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - s_playStart);
+    // Borne de sécurité (jeu laissé ouvert en pause toute une nuit…).
+    stats::addPlaySeconds(static_cast<int>(std::min<int64_t>(elapsed.count(), 4 * 3600)));
 }
 
 // ---------------------------------------------------------------------------

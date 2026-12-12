@@ -5,6 +5,7 @@
 #include <string>
 
 #include "AudioDecoder.hpp"
+#include "DeathMap.hpp"
 #include "Generator.hpp"
 
 // État partagé entre le menu (WaveMenuLayer) et les hooks (main.cpp) :
@@ -51,7 +52,10 @@ int savedInt(std::string const& key, int def, int min, int max);
 void setSavedInt(std::string const& key, int value);
 
 int selectedMode();        // 0..WAVE_MODE_COUNT-1
-int selectedDifficulty();  // 0..3
+int selectedDifficulty();  // 0..3 (palier effectif ; en Adaptatif : palier de la cote)
+int selectedDifficultyChoice(); // 0..3 palier, 4 = Adaptatif (UI_DIFFICULTY_ADAPTIVE)
+int selectedTheme();       // 0..WAVE_THEME_COUNT-1
+bool reduceFlashes();      // accessibilité : pas de flash (niveau et interface)
 int selectedLengthIndex(); // 0..LENGTH_COUNT-1
 int selectedSpeed();       // 0..4
 bool selectedMini();
@@ -80,6 +84,7 @@ struct Proposal {
     WaveConfig config;
     WaveLevel level;
     bool valid = false;
+    bool adaptive = false; // généré avec la cote (difficulté Adaptatif)
 };
 Proposal const& proposal();
 // Régénère avec les options du menu. Seed : celle saisie si valide, sinon
@@ -91,6 +96,25 @@ uint32_t parseSeed(std::string const& text); // 0 = invalide / vide
 // Mode Rythme : chanson à analyser pour la proposition, et analyse manquante ?
 SongRef proposalSong();
 bool proposalNeedsAnalysis();
+
+// ---- Codes de partage (ShareCode.hpp).
+std::string shareCode(WaveConfig const& cfg);
+std::string proposalShareCode();
+std::string currentShareCode();   // niveau en cours ("" pour le catalogue)
+// Applique un code (texte du presse-papier ou saisi) : la proposition devient
+// exactement ce niveau (longueur, hauteur, skill compris) jusqu'au prochain
+// changement d'option. Renvoie false si aucun code valide.
+bool applyShareCode(std::string const& text);
+bool hasCodeOverride();
+void clearCodeOverride();
+void copyShareCode(std::string const& code);
+
+// ---- Difficulté adaptative (Rating.hpp).
+int currentRating();              // 0..300
+std::string ratingLabel(int rating); // "Cote : 142 - entre Normal et Difficile"
+
+// ---- Carte des morts (clé = code de partage).
+LevelDeaths const* deathsFor(std::string const& code);
 
 // ---- Lancements. Chacun ignore l'appel si un lancement est déjà en cours.
 // Ces deux-là renvoient false sans rien lancer si la proposition est en mode
@@ -108,17 +132,28 @@ void clearLaunchGuard();         // appelé quand un menu s'affiche
 SessionKind currentKind();
 bool isGenerated(GJGameLevel* level);
 uint32_t currentSeed();
-void saveCurrentToMyLevels();
+// Copie le niveau en cours dans « mes niveaux » (une seule copie par partie).
+GJGameLevel* saveCurrentToMyLevels();
 void copySeedToClipboard(uint32_t seed);
+// « Ouvrir dans l'éditeur » : sauvegarde, puis au prochain EditLevelLayer::
+// scene(niveau temporaire), le hook ouvre la page de la copie sauvegardée.
+bool requestOpenInEditor();
+GJGameLevel* consumeEditorLevel(); // nullptr si rien de demandé
+int currentSectionCount();       // sections du niveau en cours (WaveLevel::sectionColumns)
 
 // Retour au menu du mod demandé par « Nouveau » / « Suivant » / étape suivante.
 void requestAutoStart();
 bool consumeAutoStart();
 
 // ---- Événements de jeu (hooks).
-void onAttemptDeath(int percent, bool practice); // une fois par tentative
+// practice = entraînement OU point de départ (m_isTestMode) : ne compte ni
+// pour les records, ni pour la cote, ni pour les stats (mais va dans la carte
+// des morts, marqué). column = x du joueur / 30.
+void onAttemptDeath(int percent, bool practice, int column); // une fois par tentative
 void onLevelCompleted(bool practice);
 void onLeftGeneratedLevel();     // le joueur revient au menu du mod
+void onPlayStarted();            // temps de jeu : début (PlayLayer prêt)
+void onPlayStopped();            // temps de jeu : fin (idempotent)
 
 // ---- Survie.
 bool survivalActive();

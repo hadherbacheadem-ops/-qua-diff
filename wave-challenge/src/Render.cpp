@@ -36,18 +36,127 @@ constexpr double TALL_PORTAL_HEIGHT = 86.0;
 constexpr int GROUP_PARALLAX_NEAR = 1;
 constexpr int GROUP_PARALLAX_FAR = 2;
 
+// Triangle 0..span..0 sur une période 2*span : promène une teinte dans une bande.
+int tri(int h, int span) {
+    int const t = ((h % (2 * span)) + 2 * span) % (2 * span);
+    return t < span ? t : 2 * span - t;
+}
+
+// Palette Okabe-Ito (distinguable avec les daltonismes courants).
+constexpr Rgb OKABE_ITO[6] = {
+    {240, 228, 66},  // jaune
+    {86, 180, 233},  // bleu ciel
+    {230, 159, 0},   // orange
+    {0, 158, 115},   // vert bleuté
+    {204, 121, 167}, // pourpre
+    {213, 94, 0},    // vermillon
+};
+
+constexpr Rgb grey(int v) {
+    return {v * 255 / 100, v * 255 / 100, v * 255 / 100};
+}
+
 struct Theme {
+    WaveTheme kind;
     int hue;
     int accentOffset;
+    int step = 0; // nombre de sections traversées
+
+    // Changement de section (Néon : tirage historique, sortie inchangée).
+    void advance(Rng& rng) {
+        hue = (hue + rng.range(25, 70)) % 360;
+        ++step;
+    }
+    Theme opposite() const {
+        Theme t = *this;
+        t.hue = (hue + 180) % 360;
+        t.step = step + 3;
+        return t;
+    }
+
+    int baseHue() const {
+        switch (kind) {
+            case WaveTheme::Sunset: return 330 + tri(hue, 75); // magenta -> orange
+            case WaveTheme::Retro: return 245 + tri(hue, 45);  // bleu nuit -> violet
+            default: return hue;
+        }
+    }
+    int accentHue() const {
+        switch (kind) {
+            case WaveTheme::Sunset: return 20 + tri(hue + 60, 35); // orange -> jaune
+            case WaveTheme::Retro: {
+                static constexpr int R[3] = {320, 185, 50}; // rose, cyan, jaune
+                return R[step % 3];
+            }
+            default: return hue + accentOffset;
+        }
+    }
+
     // intensity 0..100 : plus intense = fond un peu plus clair, néon plus vif.
-    Rgb bg(int intensity) const { return hsv(hue, 80, 22 + intensity / 10); }
-    Rgb ground(int intensity) const { return hsv(hue, 85, 13 + intensity / 20); }
-    Rgb line(int) const { return hsv(hue + accentOffset, 55, 100); }
-    Rgb accent(int intensity) const { return hsv(hue + accentOffset, 75 + intensity / 5, 85 + intensity / 7); }
-    Rgb dark(int) const { return hsv(hue, 70, 10); }
-    Rgb deco(int intensity) const { return hsv(hue + accentOffset / 2, 55, 40 + intensity / 5); }
-    Rgb flash() const { return hsv(hue + accentOffset, 25, 100); }
-    Rgb beatLight() const { return hsv(hue + accentOffset, 45, 100); }
+    Rgb bg(int intensity) const {
+        switch (kind) {
+            case WaveTheme::Monochrome: return grey(14 + intensity / 10);
+            case WaveTheme::Pastel: return hsv(baseHue(), 28, 52 + intensity / 10);
+            case WaveTheme::ColorblindSafe: return hsv(220, 45, 12 + intensity / 20);
+            case WaveTheme::Retro: return hsv(baseHue(), 85, 20 + intensity / 10);
+            default: return hsv(baseHue(), 80, 22 + intensity / 10);
+        }
+    }
+    Rgb ground(int intensity) const {
+        switch (kind) {
+            case WaveTheme::Monochrome: return grey(7 + intensity / 20);
+            case WaveTheme::Pastel: return hsv(baseHue() + 20, 30, 32 + intensity / 20);
+            case WaveTheme::ColorblindSafe: return hsv(220, 30, 6);
+            default: return hsv(baseHue(), 85, 13 + intensity / 20);
+        }
+    }
+    Rgb line(int) const {
+        switch (kind) {
+            case WaveTheme::Monochrome:
+            case WaveTheme::ColorblindSafe: return {255, 255, 255};
+            case WaveTheme::Pastel: return hsv(accentHue(), 20, 100);
+            default: return hsv(accentHue(), 55, 100);
+        }
+    }
+    Rgb accent(int intensity) const {
+        switch (kind) {
+            case WaveTheme::Monochrome: return grey(80 + intensity / 5);
+            case WaveTheme::Pastel: return hsv(accentHue(), 40, 100);
+            case WaveTheme::ColorblindSafe: return OKABE_ITO[step % 6];
+            case WaveTheme::Retro: return hsv(accentHue(), 90, 100);
+            default: return hsv(accentHue(), 75 + intensity / 5, 85 + intensity / 7);
+        }
+    }
+    Rgb dark(int) const {
+        switch (kind) {
+            case WaveTheme::Monochrome: return grey(4);
+            case WaveTheme::Pastel: return hsv(baseHue(), 30, 22);
+            case WaveTheme::ColorblindSafe: return {0, 0, 0};
+            default: return hsv(baseHue(), 70, 10);
+        }
+    }
+    Rgb deco(int intensity) const {
+        switch (kind) {
+            case WaveTheme::Monochrome: return grey(30 + intensity / 5);
+            case WaveTheme::Pastel: return hsv(accentHue(), 25, 80);
+            case WaveTheme::ColorblindSafe: return OKABE_ITO[(step + 1) % 6];
+            default: return hsv(baseHue() + accentOffset / 2, 55, 40 + intensity / 5);
+        }
+    }
+    Rgb flash() const {
+        switch (kind) {
+            case WaveTheme::Monochrome:
+            case WaveTheme::ColorblindSafe: return {255, 255, 255};
+            default: return hsv(accentHue(), 25, 100);
+        }
+    }
+    Rgb beatLight() const {
+        switch (kind) {
+            case WaveTheme::Monochrome: return grey(85);
+            case WaveTheme::ColorblindSafe: return OKABE_ITO[step % 6];
+            default: return hsv(accentHue(), 45, 100);
+        }
+    }
 };
 
 char const* modeAscii(WaveMode m) {
@@ -145,8 +254,15 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
     ObjectBuilder b(cfg.yOffset);
 
     static constexpr int ACCENT_OFFSETS[4] = {0, 30, 180, 150};
-    Theme theme{rng.range(0, 359), ACCENT_OFFSETS[rng.range(0, 3)]};
+    WaveTheme const themeKind = static_cast<WaveTheme>(std::clamp(cfg.theme, 0, WAVE_THEME_COUNT - 1));
+    int const startHue = rng.range(0, 359);
+    Theme theme{themeKind, startHue, ACCENT_OFFSETS[rng.range(0, 3)]};
     Theme const startTheme = theme;
+
+    // Accessibilité : sans flash ni pulsation, transitions de couleur lentes (>= 2 s).
+    bool const calm = cfg.reduceFlashes;
+    double const sectionFade = calm ? 2.0 : 1.5;
+    double const endFade = calm ? 2.0 : 1.0;
 
     // Hauteur de référence au-dessus de tout (triggers, décor).
     int topRow = H;
@@ -161,6 +277,9 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
     seconds = std::max(seconds, 1.0);
 
     int const endStart = std::max(LEAD_IN, N - LEAD_OUT);
+    out.totalColumns = N;
+    bool miniNow = cfg.mini;
+    bool dualNow = false;
 
     for (int j = 0; j < N; ++j) {
         auto const& c = plan.cols[j];
@@ -200,22 +319,38 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
         // Palette par section + flash.
         bool const section = j > LEAD_IN && j < endStart &&
                              (anySection ? c.sectionStart : (j - LEAD_IN) % SECTION_FALLBACK == 0);
+        // État du joueur après les portails de cette colonne (portails absolus).
+        if (c.sizePortal == 1) miniNow = true;
+        if (c.sizePortal == 2) miniNow = false;
+        if (c.dualPortal == 1) dualNow = true;
+        if (c.dualPortal == 2) dualNow = false;
         if (section) {
-            theme.hue = (theme.hue + rng.range(25, 70)) % 360;
-            b.colorTrigger(x, triggerY, CH_BG, theme.bg(intensity), 1.5);
-            b.colorTrigger(x, triggerY + 30, CH_GROUND, theme.ground(intensity), 1.5);
-            b.colorTrigger(x, triggerY + 60, CH_LINE, theme.line(intensity), 1.5);
-            b.colorTrigger(x, triggerY + 90, CH_ACCENT, theme.accent(intensity), 1.5);
-            b.colorTrigger(x, triggerY + 120, CH_DARK, theme.dark(intensity), 1.5);
-            b.colorTrigger(x, triggerY + 150, CH_DECO, theme.deco(intensity), 1.5);
+            out.sectionColumns.push_back(j);
+            // Point de départ désactivé, au milieu du couloir sur la frontière
+            // gauche de la colonne (C - F >= 2 : au moins 1 bloc de chaque mur ;
+            // en Dual, c'est l'axe de symétrie, où les deux waves se croisent).
+            if (ENABLE_START_POSITIONS && cfg.startPositions) {
+                b.obj(START_POS_ID, j * 30, (F[j] + C[j]) * 15,
+                      ",kA2,4,kA3," + std::to_string(miniNow ? 1 : 0) + ",kA4," +
+                          std::to_string(HEADER_SPEED[std::clamp(c.speed, 0, 4)]) + ",kA8," +
+                          std::to_string(dualNow ? 1 : 0) + ",kA9,1,kA11," +
+                          std::to_string(c.gravityFlipped ? 1 : 0) + ",kA21,1");
+            }
+            theme.advance(rng);
+            b.colorTrigger(x, triggerY, CH_BG, theme.bg(intensity), sectionFade);
+            b.colorTrigger(x, triggerY + 30, CH_GROUND, theme.ground(intensity), sectionFade);
+            b.colorTrigger(x, triggerY + 60, CH_LINE, theme.line(intensity), sectionFade);
+            b.colorTrigger(x, triggerY + 90, CH_ACCENT, theme.accent(intensity), sectionFade);
+            b.colorTrigger(x, triggerY + 120, CH_DARK, theme.dark(intensity), sectionFade);
+            b.colorTrigger(x, triggerY + 150, CH_DECO, theme.deco(intensity), sectionFade);
             double const fade = 0.3 + intensity * 0.006;
-            b.pulseChannel(x, triggerY + 180, CH_BG, theme.flash(), 0.0, 0.05, fade);
+            if (!calm) b.pulseChannel(x, triggerY + 180, CH_BG, theme.flash(), 0.0, 0.05, fade);
         }
 
         // Pulsations sur le tempo.
         // Mode Rythme : un temps par virage, même si aucun tempo n'a été estimé.
         bool const pulses = plan.bpm > 0 || cfg.mode == WaveMode::Rhythm;
-        if (pulses && c.beat && j >= LEAD_IN && j < endStart) {
+        if (pulses && !calm && c.beat && j >= LEAD_IN && j < endStart) {
             double const beatSec = plan.bpm > 0 ? 60.0 / plan.bpm : 0.5;
             if (c.downbeat) {
                 b.pulseChannel(x, triggerY + 210, CH_ACCENT, theme.flash(), 0.0, 0.03,
@@ -259,15 +394,14 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
     // Fin : flash, palette finale, pulsations rapides, « GG ».
     if (N > LEAD_OUT) {
         int const x = endStart * 30 + 15;
-        Theme final = theme;
-        final.hue = (theme.hue + 180) % 360;
-        b.pulseChannel(x, triggerY, CH_BG, {255, 255, 255}, 0.0, 0.1, 1.0);
-        b.colorTrigger(x, triggerY + 30, CH_BG, final.bg(100), 1.0);
-        b.colorTrigger(x, triggerY + 60, CH_GROUND, final.ground(100), 1.0);
-        b.colorTrigger(x, triggerY + 90, CH_ACCENT, final.accent(100), 1.0);
-        b.colorTrigger(x, triggerY + 120, CH_LINE, final.line(100), 1.0);
-        b.colorTrigger(x, triggerY + 150, CH_DECO, final.deco(100), 1.0);
-        for (int k = 1; k <= 3; ++k) {
+        Theme const final = theme.opposite();
+        if (!calm) b.pulseChannel(x, triggerY, CH_BG, {255, 255, 255}, 0.0, 0.1, 1.0);
+        b.colorTrigger(x, triggerY + 30, CH_BG, final.bg(100), endFade);
+        b.colorTrigger(x, triggerY + 60, CH_GROUND, final.ground(100), endFade);
+        b.colorTrigger(x, triggerY + 90, CH_ACCENT, final.accent(100), endFade);
+        b.colorTrigger(x, triggerY + 120, CH_LINE, final.line(100), endFade);
+        b.colorTrigger(x, triggerY + 150, CH_DECO, final.deco(100), endFade);
+        for (int k = 1; k <= 3 && !calm; ++k) {
             b.pulseChannel(x + k * 60, triggerY + 180, CH_ACCENT, {255, 255, 255}, 0.0, 0.02, 0.25);
         }
         int const endCol = std::min(N - 1, endStart + LEAD_OUT / 2);
@@ -278,7 +412,9 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
     {
         int const c0 = std::max(C[0], 3);
         auto const& song = officialSong(plan.songID);
-        b.text(5 * 30, c0 * 30 * 3 / 4, std::string(modeAscii(cfg.mode)) + " - " + difficultyAscii(cfg.difficulty), 0.45);
+        b.text(5 * 30, c0 * 30 * 3 / 4, std::string(modeAscii(cfg.mode)) + " - " +
+                   (cfg.skill >= 0 ? "Skill " + std::to_string(std::clamp(cfg.skill, 0, 300))
+                                   : std::string(difficultyAscii(cfg.difficulty))), 0.45);
         b.text(5 * 30, c0 * 30 / 2, "#" + std::to_string(cfg.seed), 0.35);
         std::string const songText = cfg.customSongID > 0
             ? "Musique custom #" + std::to_string(cfg.customSongID)

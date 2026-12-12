@@ -27,6 +27,15 @@ constexpr bool ENABLE_CAMERA_ZOOM = false;
 // confirmée en jeu (voir le catalogue), car il utilise des blocs 1.
 constexpr bool ENABLE_PARALLAX = false;
 
+// Points de départ (Start Pos, objet 31) au début de chaque section, désactivés.
+// Format : gd.py (StartPosition.to_robtop : kA2 mode, kA3 mini, kA4 vitesse,
+// kA8 dual, kA9 = 1, kA11 gravité, clés intégrées à l'objet) ; kA21 = « Disable »
+// d'après gddocs (level-start.md, propriétés propres au Start Pos depuis 2.2).
+// Confiance moyenne-haute : si kA21 n'était pas lu, la partie démarrerait au
+// dernier point de départ. À vérifier en jeu ; mettre à false pour couper.
+constexpr bool ENABLE_START_POSITIONS = true;
+constexpr int START_POS_ID = 31;
+
 // Canaux de couleur utilisés par les niveaux générés.
 constexpr int CH_ACCENT = 1; // surface du couloir (néon)
 constexpr int CH_DARK = 2;   // remplissage

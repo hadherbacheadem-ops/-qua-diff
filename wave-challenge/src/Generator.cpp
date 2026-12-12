@@ -1325,6 +1325,12 @@ char const* waveDifficultyName(int difficulty) {
     return names[std::clamp(difficulty, 0, 3)];
 }
 
+char const* waveThemeName(WaveTheme theme) {
+    static char const* names[WAVE_THEME_COUNT] = {"Néon", "Monochrome", "Coucher de soleil",
+                                                  "Rétro", "Pastel", "Daltonien"};
+    return names[std::clamp(static_cast<int>(theme), 0, WAVE_THEME_COUNT - 1)];
+}
+
 WaveLevel generateWaveLevel(WaveConfig const& config) {
     WaveLevel out;
     // Mode Rythme : seuils assouplis tous les 5 essais (0..3).

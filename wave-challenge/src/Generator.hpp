@@ -28,6 +28,12 @@ struct WaveConfig {
     bool mini = false;         // mini wave au départ (pente 2:1 au lieu de 1:1)
     int speed = 1;             // 0 = 0.5x, 1 = 1x, 2 = 2x, 3 = 3x, 4 = 4x
     bool speedChanges = false; // portails de vitesse aléatoires
+    bool sizeChanges = false;  // portails de taille (normale <-> mini) aléatoires, dans tous les modes
+    // Taille du gap (hauteur verticale du couloir, en lignes de 1 bloc).
+    // 0 = déduite de `difficulty`/`skill` ; 2..8 = imposée. Quand elle est
+    // imposée, elle règle aussi la densité des virages (petit gap = virages
+    // plus rapprochés autorisés), et `difficulty`/`skill` sont ignorés.
+    int gap = 0;
     bool musicSync = true;     // changements de direction calés sur le tempo de la chanson
     int songID = -1;           // piste officielle 0..20 ; -1 = choisie par le générateur
     int customSongID = 0;      // > 0 : musique Newgrounds / bibliothèque (m_songID) ; prioritaire sur songID
