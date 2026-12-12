@@ -38,7 +38,27 @@ struct WaveConfig {
     int rhythmOffsetMs = 0;    // décalage de calage audio/visuel (+ = les virages arrivent plus tard)
     uint32_t seed = 1;
     int yOffset = 0;           // décalage vertical global (unités GD, 30 = 1 bloc)
+    // Difficulté continue (difficulté adaptative) : -1 = utiliser `difficulty`
+    // (4 paliers) ; 0..300 = interpolation continue entre les paliers
+    // (0 = Facile, 100 = Normal, 200 = Difficile, 300 = Extrême).
+    int skill = -1;
+    int theme = 0;             // WaveTheme (palette)
+    bool reduceFlashes = false; // accessibilité : pas de flash ni de pulsation rapide
+    bool startPositions = true; // points de départ (désactivés) au début des sections, pour l'entraînement
 };
+
+// Palettes. Les thèmes « daltonien » n'utilisent que des contrastes
+// bleu/orange et des différences de luminosité.
+enum class WaveTheme {
+    Neon = 0,
+    Monochrome = 1,
+    Sunset = 2,
+    Retro = 3,
+    Pastel = 4,
+    ColorblindSafe = 5,
+};
+constexpr int WAVE_THEME_COUNT = 6;
+char const* waveThemeName(WaveTheme theme); // nom affichable (français)
 
 // Marqueur d'objet de gameplay, pour l'aperçu du menu.
 enum class WaveMarker : uint8_t {
@@ -79,6 +99,10 @@ struct WaveLevel {
     int bpm = 0;             // tempo utilisé pour la synchro (0 = pas de synchro)
     bool usedFallback = false; // true si la génération a dû se rabattre sur un mode plus simple
     int estimatedSeconds = 0;  // durée approximative du niveau
+    // Sections (entraînement) : colonne de début de chaque section, triée.
+    // Si config.startPositions, un objet point de départ (désactivé) y est posé.
+    std::vector<int> sectionColumns;
+    int totalColumns = 0;      // longueur totale du niveau en colonnes (entrée et sortie comprises)
     WavePreview preview;
 };
 

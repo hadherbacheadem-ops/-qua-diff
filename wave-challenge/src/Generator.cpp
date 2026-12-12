@@ -84,10 +84,31 @@ constexpr Timing TIMINGS[4] = {
     {105, 160, 110, 18000}, // Extrême : rafales jusqu'à 11 actions/s
 };
 
-int64_t regularUs(int diff) {
-    return std::max<int64_t>(10000000 / TIMINGS[diff].f10, TIMINGS[diff].trMs * 1000LL);
+// Difficulté continue : « skill » S de 0 à 300 (0 = Facile, 100 = Normal,
+// 200 = Difficile, 300 = Extrême). Les paramètres sont interpolés
+// linéairement entre les paliers, en entiers (arrondi au plus proche) :
+// aux valeurs exactes 0/100/200/300, on retrouve les tables à l'identique.
+int lerpSkill(int const (&tab)[4], int S) {
+    S = std::clamp(S, 0, 300);
+    int const i = std::min(S / 100, 2);
+    int const f = S - i * 100; // 0..100
+    int const num = tab[i] * (100 - f) + tab[i + 1] * f;
+    return num >= 0 ? (num + 50) / 100 : -((-num + 50) / 100);
 }
-int64_t spamUs(int diff) { return 10000000 / TIMINGS[diff].spamF10; }
+
+Timing timingAt(int S) {
+    int const f10[4] = {TIMINGS[0].f10, TIMINGS[1].f10, TIMINGS[2].f10, TIMINGS[3].f10};
+    int const tr[4] = {TIMINGS[0].trMs, TIMINGS[1].trMs, TIMINGS[2].trMs, TIMINGS[3].trMs};
+    int const sp[4] = {TIMINGS[0].spamF10, TIMINGS[1].spamF10, TIMINGS[2].spamF10, TIMINGS[3].spamF10};
+    int const br[4] = {TIMINGS[0].breathMs, TIMINGS[1].breathMs, TIMINGS[2].breathMs, TIMINGS[3].breathMs};
+    return {lerpSkill(f10, S), lerpSkill(tr, S), lerpSkill(sp, S), lerpSkill(br, S)};
+}
+
+int64_t regularUs(int S) {
+    Timing const t = timingAt(S);
+    return std::max<int64_t>(10000000 / t.f10, t.trMs * 1000LL);
+}
+int64_t spamUs(int S) { return 10000000 / timingAt(S).spamF10; }
 int ceilDiv(int64_t a, int64_t b) { return static_cast<int>((a + b - 1) / b); }
 int lminRegular(int diff, int speed) { return std::max(1, ceilDiv(regularUs(diff), COL_US[speed])); }
 int lminSpam(int diff, int speed) { return std::max(1, ceilDiv(spamUs(diff), COL_US[speed])); }
@@ -96,16 +117,15 @@ struct ModeParams {
     int gap; // hauteur verticale visée du couloir (lignes)
 };
 
-ModeParams paramsFor(WaveMode mode, int diff) {
+ModeParams paramsFor(WaveMode mode, int S) {
     static constexpr int CLASSIC[4] = {5, 4, 3, 2};
     static constexpr int SPAM[4] = {3, 3, 2, 2};
     static constexpr int UNORTHODOX[4] = {4, 3, 3, 2};
-    diff = std::clamp(diff, 0, 3);
     switch (mode) {
-        case WaveMode::Spam: return {SPAM[diff]};
-        case WaveMode::Unorthodox: return {UNORTHODOX[diff]};
-        case WaveMode::Dual: return {std::min(CLASSIC[diff], 3)};
-        default: return {CLASSIC[diff]};
+        case WaveMode::Spam: return {lerpSkill(SPAM, S)};
+        case WaveMode::Unorthodox: return {lerpSkill(UNORTHODOX, S)};
+        case WaveMode::Dual: return {std::min(lerpSkill(CLASSIC, S), 3)};
+        default: return {lerpSkill(CLASSIC, S)};
     }
 }
 
@@ -433,7 +453,8 @@ bool PathBuilder::runPattern(PatternInstance const& inst, int stopCol) {
 }
 
 bool PathBuilder::build() {
-    m_diff = std::clamp(m_cfg.difficulty, 0, 3);
+    // m_diff = skill continu 0..300 (paliers : difficulté × 100).
+    m_diff = m_cfg.skill >= 0 ? std::clamp(m_cfg.skill, 0, 300) : std::clamp(m_cfg.difficulty, 0, 3) * 100;
     WaveMode const mode = m_cfg.mode;
     bool const mixed = mode == WaveMode::Mixed;
     bool const dual = mode == WaveMode::Dual;
@@ -548,7 +569,7 @@ bool PathBuilder::build() {
             setBounds(m_cur);
             bool const finale = progress >= 85;
             bool const forceBreath =
-                !finale && m_timeUs - lastBreathUs > TIMINGS[m_diff].breathMs * 1000LL;
+                !finale && m_timeUs - lastBreathUs > timingAt(m_diff).breathMs * 1000LL;
             PatternInstance inst = nextPattern(m_rng, m_cur, prev, m_intensity, true, forceBreath, finale);
             if (m_cfg.speedChanges && progress > 0 && m_rng.chance(15)) {
                 int lo2 = std::max(0, m_speed - 1);
@@ -656,7 +677,7 @@ bool PathBuilder::buildDual(int length) {
         int const progress = (cols() - startCol) * 100 / length;
         m_intensity = intensityAt(progress);
         bool const finale = progress >= 85;
-        bool const forceBreath = !finale && m_timeUs - lastBreathUs > TIMINGS[m_diff].breathMs * 1000LL;
+        bool const forceBreath = !finale && m_timeUs - lastBreathUs > timingAt(m_diff).breathMs * 1000LL;
         PatternInstance inst = nextPattern(m_rng, WaveMode::Dual, prev, m_intensity, true, forceBreath, finale);
         if (m_cfg.speedChanges && progress > 0 && m_rng.chance(15)) {
             int lo2 = std::max(0, m_speed - 1);
@@ -755,11 +776,18 @@ bool PathBuilder::buildRhythm(int length) {
     // puis couloir élargi d'une ligne. Utile quand un passage calme ne
     // contient aucun onset assez fort (sinon pas assez de virages).
     static constexpr float RELAX_SCALE[4] = {1.f, 0.5f, 0.f, 0.f};
-    static constexpr float THRESH[4][3] = {
-        {0.35f, 0.70f, 0.90f}, // Facile : temps forts, surtout graves
-        {0.25f, 0.35f, 0.60f}, // Normal
-        {0.15f, 0.20f, 0.30f}, // Difficile
-        {0.06f, 0.08f, 0.10f}, // Extrême : presque tout, charleston compris
+    // Seuils de force par bande (millièmes), par palier : Facile = temps forts,
+    // surtout graves ; Extrême = presque tout, charleston compris. Interpolés
+    // selon le skill.
+    static constexpr int THRESH_MILLI[3][4] = {
+        {350, 250, 150, 60}, // graves
+        {700, 350, 200, 80}, // médiums
+        {900, 600, 300, 100}, // aigus
+    };
+    float const thresh[3] = {
+        static_cast<float>(lerpSkill(THRESH_MILLI[0], m_diff)) / 1000.f,
+        static_cast<float>(lerpSkill(THRESH_MILLI[1], m_diff)) / 1000.f,
+        static_cast<float>(lerpSkill(THRESH_MILLI[2], m_diff)) / 1000.f,
     };
     struct Cand {
         int64_t t;
@@ -772,7 +800,7 @@ bool PathBuilder::buildRhythm(int length) {
         int64_t const t = static_cast<int64_t>(o.timeMs) * 1000 + offUs;
         if (t < firstUs || t > endUs - COL_US[speedAt(t)]) continue;
         int const band = std::min<int>(o.band, 2);
-        float const thr = THRESH[m_diff][band] * RELAX_SCALE[relax];
+        float const thr = thresh[band] * RELAX_SCALE[relax];
         if (o.strength < thr) continue;
         cand.push_back({t, o.strength, band, -1});
     }

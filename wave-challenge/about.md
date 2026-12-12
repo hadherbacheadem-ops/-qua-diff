@@ -1,27 +1,36 @@
 # Random Wave Challenges
 
-Génère des wave challenges aléatoires à l'infini.
+Endless, randomly generated **wave challenges**, designed to always be playable.
 
-## Menu
-Bouton **Wave** en bas du menu principal.
+## Modes
+- **Classic**: a regular wavy corridor built from hand-designed patterns (stairs, zigzags, W, sine…).
+- **Spam**: tight corridors and very fast direction changes.
+- **Unorthodox**: floor/ceiling slides, variable width, size and gravity portals.
+- **Mixed**: sections from all of the above.
+- **Dual**: two mirrored waves in a symmetric corridor.
+- **Rhythm**: the level follows the music. Every strong beat becomes a turn (audio analysis of the song, cached after the first time).
 
-- **Mode** : Classique, Spam, Unorthodox, Mixte, Dual, **Rythme**.
-- **Difficulté**, **longueur**, **vitesse**, **mini wave**, **vitesse variable**, **synchro musique**, **chanson**.
-- **Aperçu** du niveau avant de jouer : couloir, trajectoire, portails, chanson, durée.
-- **Musique custom** : entre l'ID d'une musique Newgrounds ou de la bibliothèque de GD, puis **Télécharger**. Elle remplace la chanson officielle dans tous les modes du menu. Les flèches de chanson reviennent aux chansons officielles.
-- **Seed** : vide = hasard ; « Hasard » tire une nouvelle seed, « Copier » la met dans le presse-papier.
-- **Défi du jour** : le même niveau pour tout le monde aujourd'hui, avec ton record.
-- **Survie** : des étapes de plus en plus dures, 5 vies pour toute la partie. Le mode entraînement ne compte pas.
-- **Debug** : niveau catalogue des objets utilisés, pour vérifier le rendu.
+## Features
+- **Preview** of the level before playing, with your **death map**.
+- **Difficulty** in 4 tiers or **adaptive** (a rating that follows your results). Difficulty is defined in actions per second, so it stays fair at every speed.
+- **Music**: official songs or any **Newgrounds / music library song by ID** (download from the menu). Turns can sync to the beat.
+- **Share codes**: one code contains the seed and every option, so a friend gets exactly your level.
+- **Daily challenge**, **Survival** (5 lives, harder and harder stages), **stats and achievements**.
+- **Section practice**: in practice mode, restart from the beginning of any section.
+- **Themes** (including a colorblind-safe palette) and a **reduce flashes** option.
+- **Open in editor**: keep a generated level and tweak it.
+- French and English.
 
-## Mode Rythme
-Le tracé suit les attaques de la musique : chaque temps fort devient un virage.
-- La première fois, la musique est décodée et analysée (quelques secondes, annulable). Le résultat est mis en cache : ensuite c'est instantané.
-- **Calage** (−300 à +300 ms) : si les virages arrivent trop tôt par rapport au son, augmente-le ; trop tard, diminue-le.
-- Le défi du jour et la survie n'utilisent pas ce mode.
+---
 
-## En jeu
-- Menu pause : **Nouveau**, **Sauver** (copie dans tes niveaux créés), **Copier seed**.
-- Écran de fin : **Suivant** ; en survie, l'étape suivante se lance toute seule.
+# Random Wave Challenges (FR)
 
-Avec une seed et les mêmes réglages, on obtient exactement le même niveau, sur toutes les plateformes.
+Des **wave challenges** générés aléatoirement à l'infini, construits pour être toujours jouables.
+
+- **Modes** : Classique, Spam, Unorthodox, Mixte, Dual, **Rythme** (le niveau suit la musique).
+- **Aperçu** du niveau avant de jouer, avec ta **carte des morts**.
+- **Difficulté** en 4 paliers ou **adaptative**. Elle est réglée en actions par seconde, donc juste à toutes les vitesses.
+- **Musique** officielle ou **custom par ID** (Newgrounds / bibliothèque), synchro sur le tempo.
+- **Codes de partage**, **défi du jour**, **Survie**, **statistiques et succès**.
+- **Entraînement par section**, **thèmes** (dont un daltonien), option **réduire les flashs**, **ouvrir dans l'éditeur**.
+- Menu en français ou en anglais.
