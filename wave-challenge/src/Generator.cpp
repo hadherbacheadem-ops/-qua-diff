@@ -1,5 +1,6 @@
 #include "Generator.hpp"
 #include "LevelPlan.hpp"
+#include "Patterns.hpp"
 #include "Songs.hpp"
 
 #include <algorithm>
@@ -44,26 +45,63 @@ namespace {
 
 constexpr int MAX_ATTEMPTS = 20;
 
+// ---------------------------------------------------------------------------
+// Temps
+//
+// Durée d'une colonne (30 unités) en µs pour chaque vitesse : 30 / (unités/s).
+// Tout le timing est en entiers : même niveau sur toutes les plateformes.
+constexpr int64_t COL_US[5] = {119445, 96283, 77435, 64103, 52083};
+
+// Difficulté exprimée en temps :
+//   f10      : fréquence max des changements d'input, en dixièmes d'actions/s ;
+//   trMs     : temps de réaction pour un changement isolé (non rythmique) ;
+//   spamF10  : fréquence max dans une rafale de spam (régulière, prévisible) ;
+//   breathMs : une respiration au moins toutes les breathMs.
+// Segment normal : durée >= max(1/f, tr). Segment de spam : durée >= 1/spamF.
+struct Timing {
+    int f10;
+    int trMs;
+    int spamF10;
+    int breathMs;
+};
+constexpr Timing TIMINGS[4] = {
+    {45, 350, 45, 10000},   // Facile
+    {65, 260, 65, 12000},   // Normal
+    {85, 200, 85, 15000},   // Difficile
+    {105, 160, 110, 18000}, // Extrême : rafales jusqu'à 11 actions/s
+};
+
+int64_t regularUs(int diff) {
+    return std::max<int64_t>(10000000 / TIMINGS[diff].f10, TIMINGS[diff].trMs * 1000LL);
+}
+int64_t spamUs(int diff) { return 10000000 / TIMINGS[diff].spamF10; }
+int ceilDiv(int64_t a, int64_t b) { return static_cast<int>((a + b - 1) / b); }
+int lminRegular(int diff, int speed) { return std::max(1, ceilDiv(regularUs(diff), COL_US[speed])); }
+int lminSpam(int diff, int speed) { return std::max(1, ceilDiv(spamUs(diff), COL_US[speed])); }
+
 struct ModeParams {
-    int gap;      // hauteur verticale visée du couloir (lignes)
-    int segMin;   // longueur des segments diagonaux
-    int segMax;
+    int gap; // hauteur verticale visée du couloir (lignes)
 };
 
 ModeParams paramsFor(WaveMode mode, int diff) {
-    static constexpr ModeParams CLASSIC[4] = {{5, 4, 10}, {4, 3, 8}, {3, 2, 6}, {2, 1, 4}};
-    static constexpr ModeParams SPAM[4] = {{3, 1, 3}, {3, 1, 3}, {2, 1, 2}, {2, 1, 2}};
-    static constexpr ModeParams UNORTHODOX[4] = {{4, 2, 7}, {3, 2, 6}, {3, 1, 5}, {2, 1, 4}};
+    static constexpr int CLASSIC[4] = {5, 4, 3, 2};
+    static constexpr int SPAM[4] = {3, 3, 2, 2};
+    static constexpr int UNORTHODOX[4] = {4, 3, 3, 2};
     diff = std::clamp(diff, 0, 3);
     switch (mode) {
-        case WaveMode::Spam: return SPAM[diff];
-        case WaveMode::Unorthodox: return UNORTHODOX[diff];
-        default: return CLASSIC[diff];
+        case WaveMode::Spam: return {SPAM[diff]};
+        case WaveMode::Unorthodox: return {UNORTHODOX[diff]};
+        case WaveMode::Dual: return {std::min(CLASSIC[diff], 3)};
+        default: return {CLASSIC[diff]};
     }
 }
 
-// ---------------------------------------------------------------------------
-// 1. Trajectoire
+// Courbe de difficulté : intro douce, montée, final à fond.
+int intensityAt(int progress) {
+    if (progress < 12) return 25 + progress * 2;
+    if (progress < 85) return 50 + (progress - 12) * 30 / 73;
+    return 100;
+}
 
 WaveMode pickMixedMode(Rng& rng, WaveMode previous, bool hasPrevious) {
     for (;;) {
@@ -72,195 +110,539 @@ WaveMode pickMixedMode(Rng& rng, WaveMode previous, bool hasPrevious) {
     }
 }
 
-bool buildPath(WaveConfig const& cfg, Rng& rng, Plan& plan) {
-    int const diff = std::clamp(cfg.difficulty, 0, 3);
-    bool const mixed = cfg.mode == WaveMode::Mixed;
-    bool const mayChangeSize = cfg.mode == WaveMode::Unorthodox || mixed;
-    int const startK = cfg.mini ? 2 : 1;
-    int const kMax = mayChangeSize ? 2 : startK;
-    int maxGap = 0;
-    for (int m = 0; m < 3; ++m) maxGap = std::max(maxGap, paramsFor(static_cast<WaveMode>(m), diff).gap);
-    int const H = std::max(cfg.height, maxGap + 2 * kMax + 1);
-    plan.height = H;
+// ---------------------------------------------------------------------------
+// 1. Trajectoire
 
-    int const length = std::max(cfg.length, 1);
-    WaveMode cur = mixed ? pickMixedMode(rng, WaveMode::Classic, false) : cfg.mode;
-    int sectionLeft = mixed ? rng.range(30, 50) : 40;
+class PathBuilder {
+public:
+    PathBuilder(WaveConfig const& cfg, Rng& rng, Plan& plan) : m_cfg(cfg), m_rng(rng), m_plan(plan) {}
 
-    auto& cols = plan.cols;
-    auto& ys = plan.y;
-    cols.clear();
-    ys.assign(1, 0);
-    int y = 0;
-    int k = startK;
-    int speed = std::clamp(cfg.speed, 0, 4);
+    bool build();
 
-    // Zone d'entrée : glissade sur le sol du jeu.
-    {
-        ModeParams p = paramsFor(cur, diff);
-        for (int j = 0; j < LEAD_IN; ++j) {
-            Column c;
-            c.k = k;
-            c.slide = Slide::Floor;
-            c.mode = cur;
-            c.targetLow = 0;
-            c.targetHigh = p.gap;
-            cols.push_back(c);
-            ys.push_back(y);
+private:
+    // --- état ---
+    WaveConfig const& m_cfg;
+    Rng& m_rng;
+    Plan& m_plan;
+    int m_diff = 1;
+    int m_H = 10;
+    int m_y = 0;
+    int m_k = 1;
+    int m_speed = 1;
+    int m_lastDir = -1;            // dernière direction diagonale
+    Slide m_lastKind = Slide::Floor;
+    Slide m_lastSlide = Slide::Floor;
+    int m_travel = 0;              // lignes parcourues depuis la dernière glissade
+    bool m_flipped = false;
+    int64_t m_timeUs = 0;
+    int64_t m_beatUs = 0;
+    int64_t m_firstUs = 0;
+    WaveMode m_cur = WaveMode::Classic;
+    int m_intensity = 30;
+    int m_tLow = 1;
+    int m_tHigh = 1;
+    bool m_randomShape = false;
+    int m_pattern = -1;
+    bool m_pendingSection = false;
+    bool m_forceSection = false;
+    bool m_pendingSpeedPortal = false;
+    int m_lastSectionCol = -1000;
+    int m_lo = 0;
+    int m_hi = 10;
+    bool m_portalsAllowed = false;
+    // portail dual à poser sur la prochaine colonne
+    int m_pendingDual = 0;
+    int m_pendingDualX = 0;
+
+    int cols() const { return static_cast<int>(m_plan.cols.size()); }
+    int lminReg() const { return lminRegular(m_diff, m_speed); }
+
+    void push(Column c) {
+        c.k = c.k == 0 ? m_k : c.k;
+        c.mode = m_cur;
+        c.targetLow = m_tLow;
+        c.targetHigh = m_tHigh;
+        c.randomShape = m_randomShape;
+        c.intensity = m_intensity;
+        c.speed = m_speed;
+        c.pattern = m_pattern;
+        if (m_pendingSpeedPortal) {
+            c.speedPortal = m_speed;
+            m_pendingSpeedPortal = false;
         }
+        if (m_pendingDual != 0) {
+            c.dualPortal = m_pendingDual;
+            c.dualPortalX = m_pendingDualX;
+            m_pendingDual = 0;
+        }
+        if (m_pendingSection && (m_forceSection || cols() - m_lastSectionCol >= 20)) {
+            c.sectionStart = true;
+            m_lastSectionCol = cols();
+        }
+        m_pendingSection = false;
+        m_forceSection = false;
+        if (c.gravityPortal == 1) m_flipped = true;
+        if (c.gravityPortal == 2) m_flipped = false;
+        c.gravityFlipped = m_flipped;
+
+        int64_t const t0 = m_timeUs;
+        int64_t const t1 = t0 + COL_US[m_speed];
+        if (m_beatUs > 0) {
+            int64_t n = t0 <= m_firstUs ? 0 : (t0 - m_firstUs + m_beatUs - 1) / m_beatUs;
+            if (m_firstUs + n * m_beatUs < t1) {
+                c.beat = true;
+                c.downbeat = n % 4 == 0;
+            }
+        }
+        m_timeUs = t1;
+        m_y += c.dy;
+        m_plan.cols.push_back(c);
+        m_plan.y.push_back(m_y);
     }
 
-    Slide lastKind = Slide::Floor; // la dernière chose faite : glissade au sol
-    Slide kind = Slide::None;
-    int dir = 1;
-    int remaining = 0;
-    int segLen = 0;
-    int sizeAt = -1; // index dans la glissade où poser un portail de taille
-    int tLow = 1, tHigh = 1;
-    // Lignes parcourues en diagonale depuis la dernière glissade : passer d'une
-    // glissade au sol à une glissade au plafond (ou l'inverse) demande au moins
-    // 2 lignes, sinon le couloir aurait moins de 2 lignes de haut.
-    int travel = 0;
-
-    auto bounds = [&](WaveMode m, int& lo, int& hi) {
-        ModeParams p = paramsFor(m, diff);
-        if (m == WaveMode::Unorthodox) {
-            lo = 1;
-            hi = H - 1;
+    void setTargets(WaveMode mode) {
+        int gap = paramsFor(mode, m_diff).gap + (m_intensity < 40 && mode != WaveMode::Dual ? 1 : 0);
+        if (mode == WaveMode::Unorthodox) {
+            m_tLow = m_rng.range(1, std::max(1, gap - 1));
+            m_tHigh = std::max(1, gap + m_rng.range(-1, 1) - m_tLow);
         } else {
-            lo = p.gap / 2;
-            hi = H - (p.gap - p.gap / 2);
+            m_tLow = gap / 2;
+            m_tHigh = gap - m_tLow;
         }
-    };
+        if (mode == WaveMode::Dual) m_tHigh = std::max(2, m_tHigh);
+        m_randomShape = mode == WaveMode::Unorthodox;
+    }
 
-    for (int i = 0; i < length; ++i) {
-        Column c;
-        if (i == 0) c.sectionStart = true;
-        if (sectionLeft == 0) {
-            if (mixed) {
-                cur = pickMixedMode(rng, cur, true);
-                remaining = 0; // nouveau segment dans le nouveau mode
-            }
-            sectionLeft = mixed ? rng.range(30, 50) : 40;
-            c.sectionStart = true;
+    void setBounds(WaveMode mode) {
+        int gap = paramsFor(mode, m_diff).gap;
+        if (mode == WaveMode::Unorthodox) {
+            m_lo = 1;
+            m_hi = m_H - 1;
+        } else {
+            m_lo = gap / 2;
+            m_hi = m_H - (gap - gap / 2);
         }
-        --sectionLeft;
+        m_portalsAllowed = mode == WaveMode::Unorthodox;
+    }
 
-        ModeParams const p = paramsFor(cur, diff);
-        int lo, hi;
-        bounds(cur, lo, hi);
-        bool segStart = false;
+    int room(int dir) const {
+        int r = dir > 0 ? (m_hi - m_y) / m_k : (m_y - m_lo) / m_k;
+        return std::max(0, r);
+    }
 
-        if (remaining <= 0) {
-            segStart = true;
-            sizeAt = -1;
-            // Sens imposé à la sortie d'une glissade.
-            int forcedDir = lastKind == Slide::Floor ? 1 : lastKind == Slide::Ceiling ? -1 : 0;
-            kind = Slide::None;
-            if (cur == WaveMode::Unorthodox && forcedDir == 0 && travel >= 2 && rng.chance(35)) {
-                // Glissade : au sol si on descendait, au plafond si on montait.
-                // On garde la place de repartir dans l'autre sens (k pouvant devenir 2).
-                if (dir < 0 && y + 2 <= hi && y <= H - 2) kind = Slide::Floor;
-                else if (dir > 0 && y - 2 >= lo && y >= 2) kind = Slide::Ceiling;
-            }
-            if (kind != Slide::None) {
-                segLen = rng.range(2, 6);
-                if (segLen >= 3 && rng.chance(40)) sizeAt = segLen / 2;
-            } else {
-                dir = forcedDir != 0 ? forcedDir : -dir;
-                if (cur == WaveMode::Spam) {
-                    segLen = rng.chance(15) ? rng.range(3, 6) : rng.range(p.segMin, p.segMax);
-                } else {
-                    segLen = rng.range(p.segMin, p.segMax);
-                }
-            }
-            remaining = segLen;
-            if (cur == WaveMode::Unorthodox) {
-                tLow = rng.range(1, std::max(1, p.gap - 1));
-                tHigh = std::max(1, p.gap + rng.range(-1, 1) - tLow);
-            } else {
-                tLow = p.gap / 2;
-                tHigh = p.gap - tLow;
-            }
+    // Nombre de colonnes pour une durée voulue ; calé sur la grille de temps
+    // (temps / subdiv) quand la synchro est active.
+    int colsFor(int64_t durUs, int lmin, int subdiv) const {
+        int64_t const col = COL_US[m_speed];
+        if (m_beatUs > 0) {
+            int64_t const grid = m_beatUs / std::max(1, subdiv);
+            int64_t const target = m_timeUs + durUs;
+            int64_t n = target <= m_firstUs ? 0 : (target - m_firstUs + grid / 2) / grid;
+            int64_t g = m_firstUs + n * grid;
+            int64_t const minEnd = m_timeUs + lmin * col - col / 2;
+            while (g < minEnd) g += grid;
+            int L = static_cast<int>((g - m_timeUs + col / 2) / col);
+            return std::max(L, lmin);
         }
+        return std::max(lmin, static_cast<int>((durUs + col / 2) / col));
+    }
 
-        c.k = k;
-        c.mode = cur;
-        c.targetLow = tLow;
-        c.targetHigh = tHigh;
-        c.randomShape = cur == WaveMode::Unorthodox;
-
-        if (kind == Slide::None) {
-            int next = y + dir * k;
-            if ((dir > 0 && next > hi) || (dir < 0 && next < lo)) {
-                // Rebond sur les bornes, interdit juste après une glissade.
-                if (lastKind != Slide::None && segLen == remaining) return false;
+    // Segment diagonal. Renvoie false si impossible.
+    bool emitDiag(int dirWanted, int L, int lmin) {
+        int dir = dirWanted;
+        if (room(dir) < lmin) {
+            // Pas la place de changer de direction ici : on prolonge la
+            // diagonale en cours (aucun changement d'input).
+            if (m_lastKind == Slide::None && m_lastDir == -dir && room(-dir) >= 1) {
                 dir = -dir;
-                next = y + dir * k;
-                segLen = remaining = rng.range(p.segMin, p.segMax);
-                segStart = true;
+                L = std::min(L, room(dir));
+            } else {
+                return false;
             }
-            if (next < 0 || next > H) return false;
-            c.dy = next - y;
-            y = next;
-            travel += std::abs(c.dy);
-            lastKind = Slide::None;
         } else {
+            L = std::min(L, room(dir));
+        }
+        if (L <= 0) return false;
+        for (int i = 0; i < L; ++i) {
+            Column c;
+            c.dy = dir * m_k;
+            push(c);
+        }
+        m_lastDir = dir;
+        m_lastKind = Slide::None;
+        m_travel += L * m_k;
+        return true;
+    }
+
+    int nextDir() const {
+        if (m_lastKind == Slide::Floor) return 1;
+        if (m_lastKind == Slide::Ceiling) return -1;
+        return -m_lastDir;
+    }
+
+    // Glissade. Renvoie false si elle n'est pas possible ici (l'appelant
+    // remplace alors par une diagonale).
+    bool emitSlide(Slide kind, int L, int lmin) {
+        int const kAfterMax = m_portalsAllowed ? 2 : m_k;
+        // Entrée : glissade au sol par une descente, au plafond par une montée.
+        bool const entryOk = kind == Slide::Floor
+                                 ? (m_lastKind == Slide::Floor || (m_lastKind == Slide::None && m_lastDir < 0))
+                                 : (m_lastKind == Slide::Ceiling || (m_lastKind == Slide::None && m_lastDir > 0));
+        if (!entryOk) {
+            // Pont : un segment dans le bon sens, de durée minimale.
+            int dir = kind == Slide::Floor ? -1 : 1;
+            int yAfter = m_y + dir * lmin * m_k;
+            if (room(dir) < lmin) return false;
+            if (!slideRoomOk(kind, yAfter, lmin, kAfterMax)) return false;
+            if (!emitDiag(dir, lmin, lmin)) return false;
+        }
+        if (!slideRoomOk(kind, m_y, lmin, kAfterMax)) return false;
+        // Deux glissades opposées : au moins 2 lignes de diagonale entre elles.
+        if (m_lastKind != kind && m_lastSlide != kind && m_travel < 2) return false;
+
+        L = std::max(L, lmin);
+        int portalAt = -1;
+        int portalType = 0; // 1 taille, 2 gravité
+        if (m_portalsAllowed) {
+            if (L >= 3 && m_rng.chance(40)) {
+                int kNew = 3 - m_k;
+                // Il faut encore pouvoir sortir de la glissade avec la nouvelle pente.
+                if (slideRoomOk(kind, m_y, lmin, kNew)) {
+                    portalAt = L / 2;
+                    portalType = 1;
+                }
+            } else if (L >= 2 * lmin && m_rng.chance(35)) {
+                portalAt = L / 2;
+                portalType = 2;
+            }
+        }
+        for (int i = 0; i < L; ++i) {
+            Column c;
             c.dy = 0;
             c.slide = kind;
-            if (segLen - remaining == sizeAt) {
-                c.sizePortal = k == 1 ? 1 : 2;
-                k = 3 - k; // l'angle change pour la suite ; sans effet pendant la glissade
+            if (i == portalAt) {
+                if (portalType == 1) {
+                    c.sizePortal = m_k == 1 ? 1 : 2;
+                    c.k = m_k;
+                    m_k = 3 - m_k; // l'angle change pour la suite ; sans effet pendant la glissade
+                } else {
+                    c.gravityPortal = m_flipped ? 2 : 1;
+                }
             }
-            lastKind = kind;
-            travel = 0;
+            push(c);
         }
-        --remaining;
-
-        if (cfg.speedChanges && segStart && i > 0 && rng.chance(15)) {
-            int lo2 = std::max(0, speed - 1);
-            int hi2 = std::min(4, speed + 1);
-            int s = rng.range(lo2, hi2 - 1);
-            if (s >= speed) ++s;
-            speed = s;
-            c.speedPortal = s;
-        }
-
-        cols.push_back(c);
-        ys.push_back(y);
+        m_lastKind = kind;
+        m_lastSlide = kind;
+        m_travel = 0;
+        return true;
     }
 
-    // Arrivée : il faut entrer dans la glissade finale par une descente.
-    auto pushMove = [&](int d) {
-        Column c;
-        c.k = k;
-        c.dy = d;
-        c.mode = cur;
-        c.targetLow = tLow;
-        c.targetHigh = tHigh;
-        y += d;
-        cols.push_back(c);
-        ys.push_back(y);
-    };
-    for (int guard = 0; guard < 4 && (y > H - 2 || cols.back().dy >= 0) &&
-                        cols.back().slide != Slide::Floor;
-         ++guard) {
-        if (cols.back().slide == Slide::Ceiling || y - k >= 0) pushMove(-k);
-        else pushMove(k);
+    bool slideRoomOk(Slide kind, int y, int lmin, int kExit) const {
+        if (kind == Slide::Floor) return y >= 0 && y + lmin * kExit <= m_hi && y <= m_H - 2;
+        return y >= 2 && y - lmin * kExit >= m_lo && y <= m_H;
     }
-    if (y > H - 2 || (cols.back().dy >= 0 && cols.back().slide != Slide::Floor)) return false;
 
-    for (int j = 0; j < LEAD_OUT; ++j) {
-        Column c;
-        c.k = k;
-        c.slide = Slide::Floor;
-        c.mode = cur;
-        c.targetLow = 0;
-        c.targetHigh = paramsFor(cur, diff).gap;
-        cols.push_back(c);
-        ys.push_back(y);
+    bool runPattern(PatternInstance const& inst, int stopCol);
+    bool buildDual(int length);
+};
+
+bool PathBuilder::runPattern(PatternInstance const& inst, int stopCol) {
+    int const scale100 = 100 + (100 - m_intensity) * 60 / 100;
+    bool first = true;
+    for (auto const& seg : inst.segs) {
+        if (cols() >= stopCol) break;
+        int const lmin = seg.spam ? lminSpam(m_diff, m_speed) : lminReg();
+        int L;
+        if (seg.spam) {
+            int64_t unit = spamUs(m_diff);
+            if (m_beatUs > 0) {
+                // Rafale rythmique : la subdivision la plus fine qui respecte la fréquence max.
+                int sub = 1;
+                for (int s : {4, 2, 1}) {
+                    if (m_beatUs / s * 100 >= unit * 97) {
+                        sub = s;
+                        break;
+                    }
+                }
+                L = colsFor(m_beatUs / sub, lmin, sub);
+            } else {
+                L = lmin;
+            }
+        } else {
+            int64_t dur = regularUs(m_diff) * seg.units10 / 10 * scale100 / 100;
+            L = colsFor(dur, lmin, seg.subdiv);
+        }
+
+        if (m_pattern >= 0 && m_cur == WaveMode::Unorthodox && !first) setTargets(m_cur);
+
+        if (seg.kind != SegKind::Diag) {
+            Slide kind = seg.kind == SegKind::SlideFloor ? Slide::Floor : Slide::Ceiling;
+            if (emitSlide(kind, L, lminReg())) {
+                first = false;
+                continue;
+            }
+            // Glissade impossible ici : diagonale de même durée.
+        }
+        int dir = nextDir();
+        if (first && inst.towardRoom && m_lastKind == Slide::None) dir = room(1) >= room(-1) ? 1 : -1;
+        if (!emitDiag(dir, L, lmin)) return false;
+        first = false;
     }
     return true;
+}
+
+bool PathBuilder::build() {
+    m_diff = std::clamp(m_cfg.difficulty, 0, 3);
+    WaveMode const mode = m_cfg.mode;
+    bool const mixed = mode == WaveMode::Mixed;
+    bool const dual = mode == WaveMode::Dual;
+    m_k = m_cfg.mini ? 2 : 1;
+    m_speed = std::clamp(m_cfg.speed, 0, 4);
+    int const length = std::max(m_cfg.length, 1);
+
+    // Chanson et synchro.
+    auto const& song = officialSong(m_plan.songID);
+    m_plan.bpm = (m_cfg.musicSync && song.bpm > 0) ? song.bpm : 0;
+    m_plan.firstBeatMs = m_plan.bpm > 0 ? song.firstBeatMs : 0;
+    m_beatUs = m_plan.bpm > 0 ? 60000000LL / m_plan.bpm : 0;
+    m_firstUs = m_plan.firstBeatMs * 1000LL;
+
+    // Hauteur : il faut la place verticale pour le segment minimal le plus long.
+    int lmaxReg = lminRegular(m_diff, m_speed);
+    if (m_cfg.speedChanges) {
+        for (int s = 0; s < 5; ++s) lmaxReg = std::max(lmaxReg, lminRegular(m_diff, s));
+    }
+    bool const mayChangeSize = mode == WaveMode::Unorthodox || mixed;
+    int const kMax = mayChangeSize ? 2 : m_k;
+    int maxGap = 0;
+    for (int m = 0; m < 3; ++m) maxGap = std::max(maxGap, paramsFor(static_cast<WaveMode>(m), m_diff).gap + 1);
+
+    m_cur = mixed ? pickMixedMode(m_rng, WaveMode::Classic, false) : mode;
+    m_intensity = intensityAt(0);
+    setTargets(m_cur);
+
+    if (dual) {
+        int const gap = paramsFor(WaveMode::Dual, m_diff).gap;
+        int const lo = gap / 2;
+        int y0 = std::max(7, lo + lmaxReg * m_k + 3);
+        y0 = (y0 + m_k - 1) / m_k * m_k; // atteignable depuis 0 par pas de k
+        m_H = 2 * y0;
+        m_plan.height = m_H;
+        m_plan.dual = true;
+        m_plan.mirrorAxis2 = 2 * y0;
+    } else {
+        m_H = std::max({m_cfg.height, maxGap + 2 * kMax + 1, maxGap + lmaxReg * kMax + 2});
+        m_plan.height = m_H;
+    }
+    setBounds(m_cur);
+
+    auto& colsv = m_plan.cols;
+    colsv.clear();
+    m_plan.y.assign(1, 0);
+    m_y = 0;
+
+    // Zone d'entrée : glissade sur le sol du jeu.
+    m_tLow = 0;
+    m_tHigh = paramsFor(m_cur, m_diff).gap + 1;
+    for (int j = 0; j < LEAD_IN; ++j) {
+        Column c;
+        c.slide = Slide::Floor;
+        push(c);
+    }
+    m_lastKind = Slide::Floor;
+    m_lastSlide = Slide::Floor;
+    setTargets(m_cur);
+
+    if (dual) {
+        if (!buildDual(length)) return false;
+    } else {
+        int const startCol = cols();
+        int const target = startCol + length;
+        int sectionEnd = startCol + (mixed ? m_rng.range(30, 50) : 1 << 30);
+        int prev = -1;
+        int64_t lastBreathUs = m_timeUs;
+        m_pendingSection = true;
+        m_forceSection = true;
+        while (cols() < target) {
+            int const progress = (cols() - startCol) * 100 / length;
+            m_intensity = intensityAt(progress);
+            if (mixed && cols() >= sectionEnd) {
+                m_cur = pickMixedMode(m_rng, m_cur, true);
+                sectionEnd = cols() + m_rng.range(30, 50);
+                m_pendingSection = true;
+                m_forceSection = true;
+                prev = -1;
+            }
+            setBounds(m_cur);
+            bool const finale = progress >= 85;
+            bool const forceBreath =
+                !finale && m_timeUs - lastBreathUs > TIMINGS[m_diff].breathMs * 1000LL;
+            PatternInstance inst = nextPattern(m_rng, m_cur, prev, m_intensity, true, forceBreath, finale);
+            if (m_cfg.speedChanges && progress > 0 && m_rng.chance(15)) {
+                int lo2 = std::max(0, m_speed - 1);
+                int hi2 = std::min(4, m_speed + 1);
+                int s = m_rng.range(lo2, hi2 - 1);
+                if (s >= m_speed) ++s;
+                m_speed = s;
+                m_pendingSpeedPortal = true;
+            }
+            if (inst.marquant || prev == static_cast<int>(Pattern::Breath)) m_pendingSection = true;
+            m_pattern = static_cast<int>(inst.type);
+            setTargets(m_cur);
+            if (!runPattern(inst, target + 40)) return false;
+            if (inst.type == Pattern::Breath) lastBreathUs = m_timeUs;
+            prev = static_cast<int>(inst.type);
+        }
+    }
+
+    // Arrivée : entrer dans la glissade finale par une descente.
+    m_pattern = -1;
+    setBounds(dual ? WaveMode::Classic : m_cur);
+    if (dual) m_lo = 0;
+    if (!(m_lastKind == Slide::Floor || (m_lastKind == Slide::None && m_lastDir < 0))) {
+        int const lmin = lminReg();
+        int lo0 = m_lo;
+        m_lo = 0;
+        bool ok = emitDiag(-1, lmin, lmin);
+        m_lo = lo0;
+        if (!ok) return false;
+    }
+    if (m_y > m_H - 2) return false;
+
+    m_tLow = 0;
+    m_tHigh = paramsFor(m_cur, m_diff).gap;
+    for (int j = 0; j < LEAD_OUT; ++j) {
+        Column c;
+        c.slide = Slide::Floor;
+        // Toujours finir en gravité normale.
+        if (j == LEAD_OUT / 2 - 1 && m_flipped) c.gravityPortal = 2;
+        push(c);
+    }
+    return !m_flipped;
+}
+
+// Mode Dual.
+//
+// Hypothèse GD (à confirmer en jeu) : le portail dual jaune (286) fait
+// apparaître un 2e joueur à la position du 1er, avec la gravité inversée ; les
+// deux reçoivent le même input, donc leurs trajectoires sont symétriques par
+// rapport à la hauteur où le portail est touché. Le portail bleu (287) retire
+// le 2e joueur.
+//
+// Géométrie : le plan décrit le couloir du BAS ; le couloir du haut est son
+// miroir par rapport à l'axe y0 (mirrorAxis2 = 2*y0). La wave monte jusqu'à
+// l'axe, le portail est au sommet (la wave du bas redescend, celle du haut
+// monte), un mur central (de C à 2*y0 - C) sépare les deux couloirs, puis la
+// wave remonte à l'axe où le portail bleu fusionne les deux joueurs.
+//
+// Le portail doit être touché AU SOMMET : touché plus tôt ou plus tard, l'axe
+// réel est plus bas que y0 et la wave du haut est décalée vers le mur. D'où :
+//   - centre du portail décalé de +32 unités (≈ demi-largeur joueur 15 +
+//     demi-largeur portail 17 ; 26 en mini) pour qu'il soit touché au sommet ;
+//   - marge plafond >= 2 lignes dans la partie avec mur (tolère ~0,5 ligne d'erreur d'axe).
+// Le portail de sortie est placé 15 unités AVANT le sommet : le toucher tôt ne
+// gêne pas (la wave du bas continue seule).
+bool PathBuilder::buildDual(int length) {
+    int const y0 = m_plan.mirrorAxis2 / 2;
+    int const gap = paramsFor(WaveMode::Dual, m_diff).gap;
+    int const lmin = lminReg();
+    int const open = std::max(lmin, (3 + m_k - 1) / m_k);
+
+    // Montée jusqu'à l'axe (couloir simple).
+    m_lo = 0;
+    m_hi = y0;
+    m_portalsAllowed = false;
+    if (!emitDiag(1, y0 / m_k, std::min(lmin, y0 / m_k))) return false;
+    if (m_y != y0) return false;
+
+    // Portail dual au sommet + ouverture (descente sans mur central).
+    int const p = cols();
+    m_plan.dualStart = p;
+    m_pendingDual = 1;
+    m_pendingDualX = 30 * p + (m_k == 2 ? 26 : 32);
+    m_lo = gap / 2;
+    m_hi = y0 - 3;
+    {
+        int hiSave = m_hi;
+        m_hi = y0;
+        if (!emitDiag(-1, open, open)) return false;
+        m_hi = hiSave;
+    }
+    if (m_y > y0 - 3) return false;
+    m_plan.dualWallStart = cols();
+
+    // Section dual : motifs sans glissade.
+    int const startCol = cols();
+    int const target = startCol + length;
+    int prev = -1;
+    int64_t lastBreathUs = m_timeUs;
+    m_pendingSection = true;
+    m_forceSection = true;
+    while (cols() < target) {
+        int const progress = (cols() - startCol) * 100 / length;
+        m_intensity = intensityAt(progress);
+        bool const finale = progress >= 85;
+        bool const forceBreath = !finale && m_timeUs - lastBreathUs > TIMINGS[m_diff].breathMs * 1000LL;
+        PatternInstance inst = nextPattern(m_rng, WaveMode::Dual, prev, m_intensity, false, forceBreath, finale);
+        if (m_cfg.speedChanges && progress > 0 && m_rng.chance(15)) {
+            int lo2 = std::max(0, m_speed - 1);
+            int hi2 = std::min(4, m_speed + 1);
+            int s = m_rng.range(lo2, hi2 - 1);
+            if (s >= m_speed) ++s;
+            m_speed = s;
+            m_pendingSpeedPortal = true;
+        }
+        if (inst.marquant || prev == static_cast<int>(Pattern::Breath)) m_pendingSection = true;
+        m_pattern = static_cast<int>(inst.type);
+        setTargets(WaveMode::Dual);
+        if (!runPattern(inst, target + 40)) return false;
+        if (inst.type == Pattern::Breath) lastBreathUs = m_timeUs;
+        prev = static_cast<int>(inst.type);
+    }
+
+    // Fermeture : remonter jusqu'à l'axe, en partant d'au moins max(lmin, 3 lignes) plus bas.
+    m_pattern = -1;
+    int const lminNow = lminReg();
+    int const needRise = std::max(lminNow, (3 + m_k - 1) / m_k);
+    if (!(m_lastKind == Slide::None && m_lastDir > 0)) {
+        // On descendait : continuer à descendre si la montée finale serait trop courte.
+        int const extra = needRise - (y0 - m_y) / m_k;
+        if (extra > 0) {
+            if (m_y - extra * m_k < 0) return false;
+            int loSave = m_lo;
+            m_lo = 0;
+            bool ok = emitDiag(-1, extra, 1);
+            m_lo = loSave;
+            if (!ok) return false;
+        }
+    }
+    {
+        int const rise = (y0 - m_y) / m_k;
+        if (rise <= 0 || m_y + rise * m_k != y0) return false;
+        // Durée depuis le dernier changement : la montée elle-même doit durer >= lmin
+        // si on vient de changer de sens.
+        if (!(m_lastKind == Slide::None && m_lastDir > 0) && rise < lminNow) return false;
+        int hiSave = m_hi;
+        m_hi = y0;
+        bool ok = emitDiag(1, rise, std::min(rise, lminNow));
+        m_hi = hiSave;
+        if (!ok) return false;
+    }
+    int const q = cols();
+    // Fin du mur : dernière frontière où la wave est à au moins 3 lignes sous l'axe.
+    int wallEnd = q;
+    while (wallEnd > m_plan.dualWallStart && m_plan.y[wallEnd] > y0 - 3) --wallEnd;
+    m_plan.dualWallEnd = wallEnd;
+    m_plan.dualEnd = q;
+    m_pendingDual = 2;
+    m_pendingDualX = 30 * q - 15;
+
+    // Après la fusion : redescendre jusqu'au sol (couloir simple).
+    m_lo = 0;
+    m_hi = m_H;
+    int const lminAfter = lminReg();
+    if (!emitDiag(-1, y0 / m_k, std::min(lminAfter, y0 / m_k))) return false;
+    return m_y == 0;
 }
 
 // ---------------------------------------------------------------------------
