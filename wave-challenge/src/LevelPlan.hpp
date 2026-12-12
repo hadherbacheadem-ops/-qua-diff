@@ -100,6 +100,9 @@ struct Plan {
     int dualWallStart = 0;
     int dualWallEnd = 0;
     int firstBeatMs = 0;          // instant du premier temps (synchro)
+    // --- Ajouts v0.4 (agent RYTHME-GÉNÉRATEUR) ---
+    int rhythmRelax = 0;          // mode Rythme : niveau d'assouplissement (0..3) fixé par la boucle d'essais
+    int rhythmTurns = 0;          // mode Rythme : nombre de virages calés sur des onsets
 };
 
 // Gameplay (Generator.cpp) : trajectoire + surfaces + validation.

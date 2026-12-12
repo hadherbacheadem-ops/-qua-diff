@@ -4,11 +4,13 @@
 
 #include <array>
 
+#include "AudioDecoder.hpp"
 #include "PreviewNode.hpp"
 #include "WaveSession.hpp"
 
 // Menu plein écran du mod.
-//   Colonne gauche : mode, difficulté, longueur, vitesse, options, chanson, seed.
+//   Colonne gauche : mode, difficulté, longueur, vitesse, options, calage
+//   audio, chanson, musique custom (ID Newgrounds / bibliothèque), seed.
 //   Colonne droite : aperçu du niveau proposé, infos, défi du jour, survie, Jouer.
 class WaveMenuLayer : public cocos2d::CCLayer {
 public:
@@ -42,8 +44,24 @@ protected:
     void onToggleMusicSync(cocos2d::CCObject*);
     void onSettings(cocos2d::CCObject*);
     void onSeedTimer(float);
+    void onPrevOffset(cocos2d::CCObject*);
+    void onNextOffset(cocos2d::CCObject*);
+    void onCustomTimer(float);
+    void onDownloadSong(cocos2d::CCObject*);
+    void onDownloadPoll(float);
+    void onCancelLoad(cocos2d::CCObject*);
+    void onLoaderFinished(float);
 
-    // Régénère la proposition puis met à jour tout l'affichage.
+    // Mode Rythme : charge l'analyse de la musique de la proposition (cache
+    // ou décodage + analyse) derrière un écran de progression annulable.
+    void startRhythmLoad(bool playAfter);
+    void stopRhythmLoad();
+    void setLoadingUI(bool loading);
+    void updateCustomSongUI();
+    void stopDownload();
+
+    // Régénère la proposition puis met à jour tout l'affichage ; en mode
+    // Rythme, lance le chargement de l'analyse si elle manque.
     void regenerate();
     void refreshLabels();
 
@@ -66,6 +84,25 @@ protected:
     cocos2d::CCLabelBMFont* m_survivalLabel = nullptr;
     std::array<ButtonSprite*, wave::DIFFICULTY_COUNT> m_difficultyButtons{};
     geode::TextInput* m_seedInput = nullptr;
+    geode::TextInput* m_customInput = nullptr;
+    cocos2d::CCLabelBMFont* m_offsetLabel = nullptr;
+    CCMenuItemSpriteExtra* m_downloadBtn = nullptr;
+
+    // Téléchargement de la musique custom.
+    int m_downloadID = 0;
+    float m_downloadElapsed = 0.f;
+    bool m_downloadRetried = false;
+
+    // Chargement de l'analyse rythmique.
+    wave::RhythmLoader* m_loader = nullptr;   // enfant de ce layer
+    bool m_playAfterLoad = false;
+    bool m_loadOk = false;
+    std::string m_loadError;
+    bool m_hasSkippedSong = false;            // chargement annulé/échoué : pas de relance auto
+    wave::SongRef m_skippedSong;
+    cocos2d::CCLayerColor* m_overlay = nullptr;
+    cocos2d::CCLabelBMFont* m_overlayLabel = nullptr;
+    cocos2d::CCMenu* m_overlayMenu = nullptr;
     PreviewNode* m_preview = nullptr;
     bool m_mini = false;
     bool m_speedChanges = false;

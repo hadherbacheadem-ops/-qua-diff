@@ -1,5 +1,7 @@
 #include "WaveMenuLayer.hpp"
 
+#include <Geode/binding/MusicDownloadManager.hpp>
+
 #include <algorithm>
 
 using namespace geode::prelude;
@@ -7,6 +9,9 @@ using namespace geode::prelude;
 namespace {
 constexpr char const* SELECTED_BG = "GJ_button_01.png";
 constexpr char const* UNSELECTED_BG = "GJ_button_04.png";
+constexpr float DOWNLOAD_POLL = 0.5f;
+constexpr float DOWNLOAD_TIMEOUT = 120.f;
+constexpr int OVERLAY_Z = 50;
 } // namespace
 
 WaveMenuLayer* WaveMenuLayer::create() {
@@ -177,6 +182,15 @@ bool WaveMenuLayer::init() {
     makeToggle(lx + 5.f, h - 188.f, "Vitesse var.", m_speedChanges, menu_selector(WaveMenuLayer::onToggleSpeedChanges));
     makeToggle(lx - 110.f, h - 216.f, "Synchro musique", m_musicSync, menu_selector(WaveMenuLayer::onToggleMusicSync));
 
+    // Calage audio du mode Rythme (ms), à droite de « Synchro musique ».
+    m_offsetLabel = makeLabel("", "bigFont.fnt", 0.33f, {lx + 76.f, h - 216.f});
+    auto prevOffset = makeArrow(false, 0.4f, menu_selector(WaveMenuLayer::onPrevOffset));
+    prevOffset->setPosition({lx + 33.f, h - 216.f});
+    m_menu->addChild(prevOffset);
+    auto nextOffset = makeArrow(true, 0.4f, menu_selector(WaveMenuLayer::onNextOffset));
+    nextOffset->setPosition({lx + 119.f, h - 216.f});
+    m_menu->addChild(nextOffset);
+
     // Chanson.
     m_songLabel = makeLabel("", "bigFont.fnt", 0.4f, {lx, h - 244.f});
     auto prevSong = makeArrow(false, 0.45f, menu_selector(WaveMenuLayer::onPrevSong));
@@ -186,13 +200,31 @@ bool WaveMenuLayer::init() {
     nextSong->setPosition({lx + 112.f, h - 244.f});
     m_menu->addChild(nextSong);
 
+    // Musique custom : ID Newgrounds / bibliothèque + téléchargement.
+    m_customInput = TextInput::create(130.f, "ID musique custom");
+    m_customInput->setCommonFilter(CommonFilter::Uint);
+    m_customInput->setMaxCharCount(9);
+    m_customInput->setScale(0.8f);
+    if (wave::selectedCustomSong() > 0) m_customInput->setString(std::to_string(wave::selectedCustomSong()));
+    m_customInput->setPosition({lx - 52.f, 54.f});
+    m_customInput->setCallback([this](std::string const&) {
+        this->unschedule(schedule_selector(WaveMenuLayer::onCustomTimer));
+        this->scheduleOnce(schedule_selector(WaveMenuLayer::onCustomTimer), 0.6f);
+    });
+    this->addChild(m_customInput, 2);
+
+    m_downloadBtn = makeTextButton("Telecharger", "GJ_button_02.png", 90.f, 0.5f,
+                                   menu_selector(WaveMenuLayer::onDownloadSong));
+    m_downloadBtn->setPosition({lx + 72.f, 54.f});
+    m_menu->addChild(m_downloadBtn);
+
     // Seed : saisie + hasard + copier.
-    makeLabel("Seed (vide = hasard)", "goldFont.fnt", 0.4f, {lx - 40.f, 50.f});
-    m_seedInput = TextInput::create(120.f, "hasard");
+    m_seedInput = TextInput::create(130.f, "Seed (vide = hasard)");
     m_seedInput->setCommonFilter(CommonFilter::Uint);
     m_seedInput->setMaxCharCount(9);
+    m_seedInput->setScale(0.8f);
     m_seedInput->setString(wave::selectedSeedText());
-    m_seedInput->setPosition({lx - 40.f, 26.f});
+    m_seedInput->setPosition({lx - 52.f, 22.f});
     m_seedInput->setCallback([this](std::string const& value) {
         wave::setSelectedSeedText(value);
         // Régénère un peu après la dernière frappe, pas à chaque touche.
@@ -201,11 +233,11 @@ bool WaveMenuLayer::init() {
     });
     this->addChild(m_seedInput, 2);
 
-    auto rerollBtn = makeTextButton("Hasard", "GJ_button_02.png", 70.f, 0.5f, menu_selector(WaveMenuLayer::onReroll));
-    rerollBtn->setPosition({lx + 62.f, 34.f});
+    auto rerollBtn = makeTextButton("Hasard", "GJ_button_02.png", 50.f, 0.45f, menu_selector(WaveMenuLayer::onReroll));
+    rerollBtn->setPosition({lx + 44.f, 22.f});
     m_menu->addChild(rerollBtn);
-    auto copyBtn = makeTextButton("Copier", "GJ_button_04.png", 70.f, 0.5f, menu_selector(WaveMenuLayer::onCopySeed));
-    copyBtn->setPosition({lx + 62.f, 12.f});
+    auto copyBtn = makeTextButton("Copier", "GJ_button_04.png", 50.f, 0.45f, menu_selector(WaveMenuLayer::onCopySeed));
+    copyBtn->setPosition({lx + 100.f, 22.f});
     m_menu->addChild(copyBtn);
 
     // ---- Colonne droite
@@ -252,6 +284,11 @@ bool WaveMenuLayer::init() {
 void WaveMenuLayer::regenerate() {
     wave::refreshProposal();
     this->refreshLabels();
+    if (wave::proposalNeedsAnalysis()) {
+        auto const song = wave::proposalSong();
+        bool const skipped = m_hasSkippedSong && m_skippedSong == song;
+        if (!skipped) this->startRhythmLoad(false);
+    }
 }
 
 void WaveMenuLayer::refreshLabels() {
@@ -272,15 +309,19 @@ void WaveMenuLayer::refreshLabels() {
     m_speedLabel->setString(wave::SPEED_NAMES[wave::selectedSpeed()]);
     m_speedLabel->limitLabelWidth(65.f, 0.45f, 0.2f);
 
-    int const song = wave::selectedSong();
-    m_songLabel->setString(song < 0 ? "Chanson : hasard" : wave::displayText(wave::SONG_NAMES[song]).c_str());
-    m_songLabel->limitLabelWidth(190.f, 0.4f, 0.2f);
+    this->updateCustomSongUI();
+
+    int const offset = wave::selectedRhythmOffset();
+    m_offsetLabel->setString(fmt::format("Calage {}{} ms", offset > 0 ? "+" : "", offset).c_str());
+    m_offsetLabel->limitLabelWidth(68.f, 0.33f, 0.15f);
 
     auto const& p = wave::proposal();
     m_preview->setPreview(p.level.preview);
-    std::string info1 = wave::displayText(p.level.songName);
+    std::string info1 = p.config.customSongID > 0 ? wave::displayText(wave::customSongName(p.config.customSongID))
+                                                  : wave::displayText(p.level.songName);
     if (p.level.bpm > 0) info1 += fmt::format(" - {} BPM", p.level.bpm);
     info1 += " - " + wave::formatDuration(p.level.estimatedSeconds);
+    if (wave::proposalNeedsAnalysis()) info1 += " - analyse requise";
     m_info1->setString(info1.c_str());
     m_info1->limitLabelWidth(280.f, 0.6f, 0.3f);
     m_info2->setString(fmt::format("Seed {} - completes ({}) : {}", p.config.seed,
@@ -324,12 +365,21 @@ void WaveMenuLayer::onEnterTransitionDidFinish() {
 
     // Retour depuis « Nouveau » (pause), « Suivant » (fin) ou étape de survie.
     if (wave::consumeAutoStart()) {
-        if (wave::survivalActive()) wave::playSurvivalStage();
-        else wave::playNextNormal();
+        if (wave::survivalActive()) {
+            wave::playSurvivalStage();
+        } else if (!wave::playNextNormal()) {
+            // Mode Rythme : la nouvelle seed a tiré une musique pas encore analysée.
+            this->refreshLabels();
+            this->startRhythmLoad(true);
+        }
     }
 }
 
 void WaveMenuLayer::keyBackClicked() {
+    if (m_loader) {
+        this->onCancelLoad(nullptr);
+        return;
+    }
     this->onBack(nullptr);
 }
 
@@ -344,7 +394,8 @@ void WaveMenuLayer::onPlay(CCObject*) {
         !wave::selectedSeedText().empty()) {
         wave::refreshProposal();
     }
-    wave::playProposal();
+    if (m_loader) return;
+    if (!wave::playProposal()) this->startRhythmLoad(true);
 }
 
 void WaveMenuLayer::onDaily(CCObject*) { wave::startDaily(); }
@@ -401,8 +452,16 @@ void WaveMenuLayer::onNextSpeed(CCObject*) {
     this->regenerate();
 }
 
-// Chanson : -1 (hasard), 0..20.
+// Chanson : -1 (hasard), 0..20. Revenir aux chansons officielles retire la
+// musique custom.
 void WaveMenuLayer::onPrevSong(CCObject*) {
+    if (wave::selectedCustomSong() > 0) {
+        this->stopDownload();
+        wave::setSelectedCustomSong(0);
+        m_customInput->setString("");
+        this->regenerate();
+        return;
+    }
     int s = wave::selectedSong() - 1;
     if (s < -1) s = wave::SONG_COUNT - 1;
     wave::setSavedInt("song", s);
@@ -410,6 +469,13 @@ void WaveMenuLayer::onPrevSong(CCObject*) {
 }
 
 void WaveMenuLayer::onNextSong(CCObject*) {
+    if (wave::selectedCustomSong() > 0) {
+        this->stopDownload();
+        wave::setSelectedCustomSong(0);
+        m_customInput->setString("");
+        this->regenerate();
+        return;
+    }
     int s = wave::selectedSong() + 1;
     if (s >= wave::SONG_COUNT) s = -1;
     wave::setSavedInt("song", s);
@@ -432,4 +498,247 @@ void WaveMenuLayer::onToggleMusicSync(CCObject*) {
     m_musicSync = !m_musicSync;
     wave::setSavedInt("music-sync", m_musicSync ? 1 : 0);
     this->regenerate();
+}
+
+// ---------------------------------------------------------------------------
+// Calage audio
+
+void WaveMenuLayer::onPrevOffset(CCObject*) {
+    int v = std::max(wave::RHYTHM_OFFSET_MIN, wave::selectedRhythmOffset() - wave::RHYTHM_OFFSET_STEP);
+    wave::setSavedInt("rhythm-offset", v);
+    this->regenerate();
+}
+
+void WaveMenuLayer::onNextOffset(CCObject*) {
+    int v = std::min(wave::RHYTHM_OFFSET_MAX, wave::selectedRhythmOffset() + wave::RHYTHM_OFFSET_STEP);
+    wave::setSavedInt("rhythm-offset", v);
+    this->regenerate();
+}
+
+// ---------------------------------------------------------------------------
+// Musique custom
+
+void WaveMenuLayer::updateCustomSongUI() {
+    int const custom = wave::selectedCustomSong();
+    std::string text;
+    if (custom <= 0) {
+        int const song = wave::selectedSong();
+        text = song < 0 ? std::string("Chanson : hasard") : wave::displayText(wave::SONG_NAMES[song]);
+    } else if (wave::customSongDownloaded(custom)) {
+        text = "Custom : " + wave::displayText(wave::customSongName(custom));
+    } else if (m_downloadID == custom) {
+        int progress = MusicDownloadManager::sharedState()->getDownloadProgress(custom);
+        text = progress >= 0 ? fmt::format("Telechargement {} %", std::clamp(progress, 0, 100))
+                             : std::string("Telechargement...");
+    } else {
+        text = fmt::format("Custom {} : a telecharger", custom);
+    }
+    m_songLabel->setString(text.c_str());
+    m_songLabel->limitLabelWidth(190.f, 0.4f, 0.2f);
+    if (m_downloadBtn) m_downloadBtn->setVisible(custom > 0 && !wave::customSongDownloaded(custom));
+}
+
+void WaveMenuLayer::onCustomTimer(float) {
+    int const id = static_cast<int>(wave::parseSeed(m_customInput->getString()));
+    if (id == wave::selectedCustomSong()) return;
+    this->stopDownload();
+    wave::setSelectedCustomSong(id);
+    this->regenerate();
+}
+
+void WaveMenuLayer::onDownloadSong(CCObject*) {
+    this->unschedule(schedule_selector(WaveMenuLayer::onCustomTimer));
+    int const id = static_cast<int>(wave::parseSeed(m_customInput->getString()));
+    if (id <= 0) {
+        Notification::create("Entre l'ID d'une musique Newgrounds", NotificationIcon::Info)->show();
+        return;
+    }
+    if (id != wave::selectedCustomSong()) wave::setSelectedCustomSong(id);
+    if (wave::customSongDownloaded(id)) {
+        this->regenerate();
+        return;
+    }
+    if (m_downloadID == id) return; // déjà en cours
+    this->stopDownload();
+
+    auto mdm = MusicDownloadManager::sharedState();
+    // Infos connues : téléchargement direct ; sinon GD récupère d'abord les
+    // infos (URL) puis lance le téléchargement (download = true).
+    if (mdm->getSongInfoObject(id)) mdm->downloadSong(id);
+    else mdm->getSongInfo(id, true);
+
+    m_downloadID = id;
+    m_downloadElapsed = 0.f;
+    m_downloadRetried = false;
+    this->schedule(schedule_selector(WaveMenuLayer::onDownloadPoll), DOWNLOAD_POLL);
+    this->refreshLabels();
+}
+
+void WaveMenuLayer::onDownloadPoll(float dt) {
+    if (m_downloadID <= 0) {
+        this->unschedule(schedule_selector(WaveMenuLayer::onDownloadPoll));
+        return;
+    }
+    int const id = m_downloadID;
+    auto mdm = MusicDownloadManager::sharedState();
+    m_downloadElapsed += dt;
+
+    if (mdm->isSongDownloaded(id)) {
+        this->stopDownload();
+        Notification::create(fmt::format("Musique {} telechargee", id), NotificationIcon::Success)->show();
+        this->regenerate();
+        return;
+    }
+    // Les infos sont arrivées mais aucun téléchargement actif : on relance une fois.
+    if (!m_downloadRetried && m_downloadElapsed > 3.f && mdm->getSongInfoObject(id) &&
+        mdm->getDownloadProgress(id) < 0) {
+        m_downloadRetried = true;
+        mdm->downloadSong(id);
+    }
+    if (m_downloadElapsed > DOWNLOAD_TIMEOUT) {
+        this->stopDownload();
+        Notification::create(fmt::format("Echec du telechargement de la musique {}", id),
+                             NotificationIcon::Error)->show();
+        this->refreshLabels();
+        return;
+    }
+    this->updateCustomSongUI();
+}
+
+void WaveMenuLayer::stopDownload() {
+    m_downloadID = 0;
+    this->unschedule(schedule_selector(WaveMenuLayer::onDownloadPoll));
+}
+
+// ---------------------------------------------------------------------------
+// Analyse rythmique
+
+void WaveMenuLayer::setLoadingUI(bool loading) {
+    m_menu->setEnabled(!loading);
+    if (m_seedInput) m_seedInput->setEnabled(!loading);
+    if (m_customInput) m_customInput->setEnabled(!loading);
+
+    if (!loading) {
+        if (m_overlay) m_overlay->removeFromParent();
+        if (m_overlayMenu) m_overlayMenu->removeFromParent();
+        m_overlay = nullptr;
+        m_overlayLabel = nullptr;
+        m_overlayMenu = nullptr;
+        return;
+    }
+    if (m_overlay) return;
+
+    auto const win = CCDirector::get()->getWinSize();
+    m_overlay = CCLayerColor::create({0, 0, 0, 170}, win.width, win.height);
+    this->addChild(m_overlay, OVERLAY_Z);
+
+    auto title = CCLabelBMFont::create("Mode Rythme", "goldFont.fnt");
+    title->setScale(0.7f);
+    title->setPosition({win.width / 2.f, win.height / 2.f + 40.f});
+    m_overlay->addChild(title);
+
+    m_overlayLabel = CCLabelBMFont::create("Analyse de la musique...", "bigFont.fnt");
+    m_overlayLabel->setScale(0.45f);
+    m_overlayLabel->setPosition({win.width / 2.f, win.height / 2.f + 8.f});
+    m_overlay->addChild(m_overlayLabel);
+
+    auto hint = CCLabelBMFont::create("Une seule fois par musique (mise en cache)", "chatFont.fnt");
+    hint->setScale(0.6f);
+    hint->setPosition({win.width / 2.f, win.height / 2.f - 14.f});
+    m_overlay->addChild(hint);
+
+    m_overlayMenu = CCMenu::create();
+    m_overlayMenu->setPosition({0.f, 0.f});
+    auto cancelBtn = makeTextButton("Annuler", "GJ_button_06.png", 80.f, 0.6f,
+                                    menu_selector(WaveMenuLayer::onCancelLoad));
+    cancelBtn->setPosition({win.width / 2.f, win.height / 2.f - 48.f});
+    m_overlayMenu->addChild(cancelBtn);
+    this->addChild(m_overlayMenu, OVERLAY_Z + 1);
+}
+
+void WaveMenuLayer::startRhythmLoad(bool playAfter) {
+    auto const song = wave::proposalSong();
+    if (m_loader) {
+        if (m_loader->song() == song) {
+            m_playAfterLoad = m_playAfterLoad || playAfter;
+            return;
+        }
+        this->stopRhythmLoad();
+    }
+    if (song.custom && !wave::customSongDownloaded(song.id)) {
+        Notification::create("Telecharge d'abord la musique custom", NotificationIcon::Info)->show();
+        return;
+    }
+
+    m_playAfterLoad = playAfter;
+    m_loadOk = false;
+    m_loadError.clear();
+    m_hasSkippedSong = false;
+    this->setLoadingUI(true);
+
+    m_loader = wave::RhythmLoader::create(
+        song,
+        [this](int percent, std::string const& stage) {
+            if (!m_overlayLabel) return;
+            m_overlayLabel->setString(fmt::format("{} {} %", wave::displayText(stage), percent).c_str());
+            m_overlayLabel->limitLabelWidth(320.f, 0.45f, 0.2f);
+        },
+        [this](bool ok, std::string const& error) {
+            // Différé : ce callback peut être appelé depuis update() du loader,
+            // qu'on ne détruit pas pendant son propre update.
+            m_loadOk = ok;
+            m_loadError = error;
+            this->scheduleOnce(schedule_selector(WaveMenuLayer::onLoaderFinished), 0.f);
+        }
+    );
+    if (!m_loader) {
+        this->setLoadingUI(false);
+        return;
+    }
+    this->addChild(m_loader);
+}
+
+void WaveMenuLayer::stopRhythmLoad() {
+    this->unschedule(schedule_selector(WaveMenuLayer::onLoaderFinished));
+    if (m_loader) {
+        m_loader->cancel();
+        m_loader->removeFromParent();
+        m_loader = nullptr;
+    }
+    m_playAfterLoad = false;
+    this->setLoadingUI(false);
+}
+
+void WaveMenuLayer::onCancelLoad(CCObject*) {
+    if (m_loader) {
+        m_hasSkippedSong = true;
+        m_skippedSong = m_loader->song();
+    }
+    this->stopRhythmLoad();
+    this->refreshLabels();
+}
+
+void WaveMenuLayer::onLoaderFinished(float) {
+    if (!m_loader) return;
+    auto const song = m_loader->song();
+    bool const playAfter = m_playAfterLoad;
+    bool const ok = m_loadOk;
+    m_loader->removeFromParent();
+    m_loader = nullptr;
+    m_playAfterLoad = false;
+    this->setLoadingUI(false);
+
+    if (!ok) {
+        m_hasSkippedSong = true;
+        m_skippedSong = song;
+        this->refreshLabels();
+        createQuickPopup("Analyse impossible",
+                         wave::displayText(m_loadError) + "\nLe mode Rythme utilise un trace classique.",
+                         "OK", nullptr);
+        return;
+    }
+    this->regenerate();
+    if (playAfter && !wave::playProposal()) {
+        Notification::create("Analyse indisponible pour cette musique", NotificationIcon::Error)->show();
+    }
 }

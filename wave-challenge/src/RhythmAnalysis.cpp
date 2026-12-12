@@ -30,6 +30,7 @@ constexpr int ENERGY_HOP_MS = 25;
 constexpr float BAND_LOW_HZ = 200.f;
 constexpr float BAND_HIGH_HZ = 2000.f;
 constexpr int BANDS = 3;
+constexpr float ABS_FLOOR = 0.5f;
 
 void fft(std::vector<std::complex<float>>& a) {
     int const n = static_cast<int>(a.size());
@@ -69,18 +70,22 @@ struct Candidate {
 };
 
 // Pics d'une fonction d'onset (une valeur par trame).
-void pickPeaks(std::vector<float> const& odf, int band, double frameMs, double offsetMs,
+void pickPeaks(std::vector<float> const& odf, int band, double frameMs, double offsetMs, float globalP99,
                std::vector<Candidate>& out) {
     int const n = static_cast<int>(odf.size());
     if (n < 3) return;
     float const p99 = percentile(odf, 0.99f);
     if (p99 <= 1e-6f) return;
-    // Plancher absolu : un signal à peu près constant ou silencieux ne doit
-    // produire aucun onset. Le plancher dépend du niveau global du morceau.
-    float const floorAbs = 0.12f * p99;
+    // Planchers : absolu (le silence et le souffle restent sous ~0,45 en flux
+    // log moyen par bin), relatif à la bande, et relatif au morceau entier
+    // (une bande qui ne contient que du bruit ne produit pas d'onsets).
+    float const floorAbs = std::max({ABS_FLOOR, 0.12f * p99, 0.15f * globalP99});
     int const W = std::max(2, static_cast<int>(500.0 / frameMs)); // ±0,5 s
     int const L = 3;                                              // maximum local ±3 trames
-    float const k = 1.4f;
+    float const k = 1.5f;
+    // Un pic doit dominer nettement son voisinage : un son tenu (voix, nappe)
+    // produit un flux continu, sans pics marqués.
+    float const ratio = 2.5f;
     int const minGapMs = 50;
 
     // Sommes glissantes pour moyenne et variance locales.
@@ -89,6 +94,7 @@ void pickPeaks(std::vector<float> const& odf, int band, double frameMs, double o
         s1[i + 1] = s1[i] + odf[i];
         s2[i + 1] = s2[i] + static_cast<double>(odf[i]) * odf[i];
     }
+    std::vector<float> win;
     int lastMs = -1000000;
     for (int i = 1; i < n - 1; ++i) {
         float const v = odf[i];
@@ -104,7 +110,13 @@ void pickPeaks(std::vector<float> const& odf, int band, double frameMs, double o
         double const cnt = b - a;
         double const mean = (s1[b] - s1[a]) / cnt;
         double const var = std::max(0.0, (s2[b] - s2[a]) / cnt - mean * mean);
-        if (v < mean + k * std::sqrt(var)) continue;
+        // Médiane locale : robuste aux rafales denses (charleston), alors
+        // qu'un son tenu a une médiane proche de ses pics.
+        win.assign(odf.begin() + a, odf.begin() + b);
+        std::nth_element(win.begin(), win.begin() + static_cast<long>(win.size() / 2), win.end());
+        float const median = win[win.size() / 2];
+        if (v < mean + k * std::sqrt(var) && v < ratio * 2.f * median) continue;
+        if (v < ratio * median) continue;
         int const t = static_cast<int>(std::lround(i * frameMs + offsetMs));
         if (t - lastMs < minGapMs) continue;
         lastMs = t;
@@ -115,11 +127,16 @@ void pickPeaks(std::vector<float> const& odf, int band, double frameMs, double o
 int estimateBpm(std::vector<float> const& odf, double frameMs) {
     int const n = static_cast<int>(odf.size());
     if (n < 64) return 0;
-    double mean = 0;
-    for (float v : odf) mean += v;
-    mean /= n;
+    // Soustraction de la moyenne locale (±0,5 s) : un flux continu (son tenu)
+    // ne crée pas de périodicité artificielle.
+    int const W = std::max(2, static_cast<int>(500.0 / frameMs));
+    std::vector<double> ps(n + 1, 0.0);
+    for (int i = 0; i < n; ++i) ps[i + 1] = ps[i] + odf[i];
     std::vector<double> x(n);
-    for (int i = 0; i < n; ++i) x[i] = std::max(0.0, odf[i] - mean);
+    for (int i = 0; i < n; ++i) {
+        int const a = std::max(0, i - W), b = std::min(n, i + W + 1);
+        x[i] = std::max(0.0, odf[i] - 1.5 * (ps[b] - ps[a]) / (b - a));
+    }
     int const lagMin = std::max(1, static_cast<int>(60000.0 / 200.0 / frameMs));
     int const lagMax = std::min(n / 2, static_cast<int>(60000.0 / 60.0 / frameMs) + 1);
     if (lagMax <= lagMin + 2) return 0;
@@ -149,7 +166,7 @@ int estimateBpm(std::vector<float> const& odf, double frameMs) {
             best = lag;
         }
     }
-    if (best < 0 || acMean <= 0 || ac[best] < 1.6 * acMean) return 0;
+    if (best < 0 || acMean <= 0 || ac[best] < 2.0 * acMean) return 0;
     // Interpolation parabolique du pic.
     double const y0 = ac[best - 1], y1 = ac[best], y2 = ac[best + 1];
     double const den = y0 - 2 * y1 + y2;
@@ -196,7 +213,12 @@ RhythmAnalysis analyzeRhythm(float const* samples, int count, int sampleRate) {
         for (int b = 0; b < bins; ++b) cur[b] = std::log1p(100.f * std::abs(buf[b]));
         if (f > 0) {
             for (int b = 1; b < bins; ++b) {
-                float const d = cur[b] - prev[b];
+                // SuperFlux : référence = max sur ±1 bin de la trame précédente,
+                // ce qui neutralise le vibrato et les glissements de hauteur.
+                float ref = prev[b];
+                if (prev[b - 1] > ref) ref = prev[b - 1];
+                if (b + 1 < bins && prev[b + 1] > ref) ref = prev[b + 1];
+                float const d = cur[b] - ref;
                 if (d <= 0) continue;
                 int const band = b < lowBin ? 0 : (b < highBin ? 1 : 2);
                 odf[band][f] += d;
@@ -213,9 +235,12 @@ RhythmAnalysis analyzeRhythm(float const* samples, int count, int sampleRate) {
     // 4. Pics par bande. Le flux de la trame f compare les fenêtres f-1 et f :
     // une attaque à l'instant a apparaît surtout dans la première fenêtre qui
     // la contient bien, d'où un décalage calibré sur des signaux de test.
-    double const offsetMs = (FFT_SIZE - HOP) * 1000.0 / sr * 0.5;
+    // Décalage calibré sur des kicks synthétiques (biais mesuré ~0 ms).
+    double const offsetMs = FFT_SIZE * 1000.0 / sr * 0.62;
+    float globalP99 = 0;
+    for (int b = 0; b < BANDS; ++b) globalP99 = std::max(globalP99, percentile(odf[b], 0.99f));
     std::vector<Candidate> cands;
-    for (int b = 0; b < BANDS; ++b) pickPeaks(odf[b], b, frameMs, offsetMs, cands);
+    for (int b = 0; b < BANDS; ++b) pickPeaks(odf[b], b, frameMs, offsetMs, globalP99, cands);
 
     // 5. Fusion des bandes.
     std::sort(cands.begin(), cands.end(), [](Candidate const& a, Candidate const& b) {
@@ -285,8 +310,8 @@ RhythmAnalysis analyzeRhythm(float const* samples, int count, int sampleRate) {
         }
     }
 
-    // Tempo.
-    out.estimatedBpm = estimateBpm(total, frameMs);
+    // Tempo (seulement s'il y a assez d'onsets pour qu'il ait un sens).
+    out.estimatedBpm = out.onsets.size() >= 8 ? estimateBpm(total, frameMs) : 0;
     return out;
 }
 

@@ -4,6 +4,7 @@
 
 #include <string>
 
+#include "AudioDecoder.hpp"
 #include "Generator.hpp"
 
 // État partagé entre le menu (WaveMenuLayer) et les hooks (main.cpp) :
@@ -33,6 +34,16 @@ constexpr char const* SONG_NAMES[SONG_COUNT] = {
 
 constexpr int SURVIVAL_LIVES = 5;
 
+// Modes tirés par la survie et le défi du jour : tous sauf Rythme (qui exige
+// une analyse audio préalable, impossible à garantir au lancement).
+constexpr int ROTATION_MODE_COUNT = 5;
+static_assert(static_cast<int>(WaveMode::Rhythm) == ROTATION_MODE_COUNT, "Rythme doit etre le dernier mode");
+
+// Calage audio du mode Rythme (ms).
+constexpr int RHYTHM_OFFSET_MIN = -300;
+constexpr int RHYTHM_OFFSET_MAX = 300;
+constexpr int RHYTHM_OFFSET_STEP = 10;
+
 enum class SessionKind { None, Normal, Daily, Survival, Catalogue };
 
 // ---- Options persistées (Mod::getSavedValue), bornées.
@@ -49,6 +60,15 @@ bool selectedMusicSync();
 int selectedSong();        // -1 = aléatoire, sinon 0..20
 std::string selectedSeedText(); // vide = aléatoire
 void setSelectedSeedText(std::string const& text);
+int selectedRhythmOffset(); // RHYTHM_OFFSET_MIN..MAX ms
+
+// ---- Musique custom (Newgrounds / bibliothèque de GD), tous modes du menu.
+int selectedCustomSong();              // 0 = aucune
+void setSelectedCustomSong(int id);
+bool customSongDownloaded(int id);
+// Musique custom effectivement utilisée : choisie ET téléchargée, sinon 0.
+int activeCustomSong();
+std::string customSongName(int id);    // nom connu par GD, sinon "Musique <id>"
 
 // Les polices de GD n'ont pas toutes les lettres accentuées : on les retire
 // pour l'affichage dans des CCLabelBMFont.
@@ -68,10 +88,16 @@ void refreshProposal();
 // Nouveau tirage de seed aléatoire, puis régénération.
 void rerollProposal();
 uint32_t parseSeed(std::string const& text); // 0 = invalide / vide
+// Mode Rythme : chanson à analyser pour la proposition, et analyse manquante ?
+SongRef proposalSong();
+bool proposalNeedsAnalysis();
 
 // ---- Lancements. Chacun ignore l'appel si un lancement est déjà en cours.
-void playProposal();             // partie normale, exactement la proposition
-void playNextNormal();           // « Nouveau » / « Suivant » : nouvelle seed, mêmes options
+// Ces deux-là renvoient false sans rien lancer si la proposition est en mode
+// Rythme et que l'analyse de sa musique n'est pas encore chargée : le menu
+// lance alors le chargement (RhythmLoader) puis rappelle playProposal.
+bool playProposal();             // partie normale, exactement la proposition
+bool playNextNormal();           // « Nouveau » / « Suivant » : nouvelle seed, mêmes options
 void startDaily();
 void startSurvival();
 void playSurvivalStage();        // étape courante de la survie

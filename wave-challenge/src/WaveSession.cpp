@@ -1,5 +1,8 @@
 #include "WaveSession.hpp"
 
+#include <Geode/binding/MusicDownloadManager.hpp>
+#include <Geode/binding/SongInfoObject.hpp>
+
 #include <algorithm>
 #include <ctime>
 #include <random>
@@ -65,6 +68,17 @@ WaveConfig menuConfig(uint32_t seed) {
     cfg.musicSync = selectedMusicSync();
     cfg.songID = selectedSong();
     cfg.seed = seed;
+    // Musique custom (si téléchargée) : prioritaire sur la chanson officielle.
+    cfg.customSongID = activeCustomSong();
+    cfg.rhythmOffsetMs = selectedRhythmOffset();
+    if (cfg.mode == WaveMode::Rhythm) {
+        // L'analyse dépend de la chanson : elle doit être fixée ici (la seed
+        // choisit la chanson officielle quand « hasard » est sélectionné).
+        if (cfg.customSongID <= 0 && cfg.songID < 0) cfg.songID = static_cast<int>(mix(seed) % SONG_COUNT);
+        SongRef const song = cfg.customSongID > 0 ? SongRef{true, cfg.customSongID} : SongRef{false, cfg.songID};
+        if (!loadedAnalysis(song)) loadAnalysisFromDisk(song);
+        cfg.rhythm = loadedAnalysis(song);
+    }
     return cfg;
 }
 
@@ -86,7 +100,17 @@ void launch(WaveConfig const& cfg, WaveLevel const& result, SessionKind kind, st
     // Format des niveaux sauvegardés par GD : gzip + base64.
     level->m_levelString = ZipUtils::compressString(result.levelString, false, 0, 0);
     level->m_levelType = GJLevelType::Editor;
-    level->m_audioTrack = result.songID;
+    int const custom = result.customSongID > 0 ? result.customSongID : cfg.customSongID;
+    if (custom > 0) {
+        // Musique Newgrounds / bibliothèque : GD la lit via m_songID (fichier
+        // téléchargé, MusicDownloadManager::pathForSong) quand il est non nul.
+        level->m_songID = custom;
+        level->m_audioTrack = 0;
+        level->m_songIDs = std::to_string(custom);
+    } else {
+        level->m_songID = 0;
+        level->m_audioTrack = result.songID;
+    }
     level->m_isEditable = true;
     level->m_levelVersion = 1;
 
@@ -121,7 +145,7 @@ WaveConfig survivalConfig(int stage) {
     } else if (stage <= 7) {
         cfg.mode = static_cast<WaveMode>((h >> 4) % 3); // Classique, Spam, Unorthodox
     } else {
-        cfg.mode = static_cast<WaveMode>((h >> 4) % WAVE_MODE_COUNT);
+        cfg.mode = static_cast<WaveMode>((h >> 4) % ROTATION_MODE_COUNT); // tout sauf Rythme
     }
     return cfg;
 }
@@ -166,6 +190,37 @@ std::string selectedSeedText() {
 
 void setSelectedSeedText(std::string const& text) {
     Mod::get()->setSavedValue<std::string>("seed", text);
+}
+
+int selectedRhythmOffset() {
+    return savedInt("rhythm-offset", 0, RHYTHM_OFFSET_MIN, RHYTHM_OFFSET_MAX);
+}
+
+int selectedCustomSong() { return savedInt("custom-song", 0, 0, 999999999); }
+
+void setSelectedCustomSong(int id) { setSavedInt("custom-song", std::max(0, id)); }
+
+bool customSongDownloaded(int id) {
+    if (id <= 0) return false;
+    auto mdm = MusicDownloadManager::sharedState();
+    return mdm && mdm->isSongDownloaded(id);
+}
+
+int activeCustomSong() {
+    int const id = selectedCustomSong();
+    return customSongDownloaded(id) ? id : 0;
+}
+
+std::string customSongName(int id) {
+    if (id > 0) {
+        if (auto mdm = MusicDownloadManager::sharedState()) {
+            if (auto info = mdm->getSongInfoObject(id)) {
+                std::string name = info->m_songName;
+                if (!name.empty()) return name;
+            }
+        }
+    }
+    return fmt::format("Musique {}", id);
 }
 
 std::string displayText(std::string const& in) {
@@ -242,6 +297,17 @@ void refreshProposal() {
     s_proposal.valid = true;
 }
 
+SongRef proposalSong() {
+    auto const& cfg = proposal().config;
+    if (cfg.customSongID > 0) return SongRef{true, cfg.customSongID};
+    return SongRef{false, std::max(0, cfg.songID)};
+}
+
+bool proposalNeedsAnalysis() {
+    auto const& p = proposal();
+    return p.config.mode == WaveMode::Rhythm && p.config.rhythm == nullptr;
+}
+
 void rerollProposal() {
     s_randomSeed = randomSeed();
     setSelectedSeedText("");
@@ -251,20 +317,26 @@ void rerollProposal() {
 // ---------------------------------------------------------------------------
 // Lancements
 
-void playProposal() {
-    if (s_launching) return;
+bool playProposal() {
+    if (s_launching) return true;
+    if (proposalNeedsAnalysis()) {
+        // Une analyse a pu arriver depuis la dernière génération.
+        refreshProposal();
+        if (proposalNeedsAnalysis()) return false;
+    }
     if (s_survivalActive) endSurvival(false);
     auto const& p = proposal();
     launch(p.config, p.level, SessionKind::Normal,
            fmt::format("Wave #{} {}", p.config.seed, modeLabel(p.config.mode)));
+    return true;
 }
 
-void playNextNormal() {
-    if (s_launching) return;
+bool playNextNormal() {
+    if (s_launching) return true;
     s_randomSeed = randomSeed();
     setSelectedSeedText("");
     refreshProposal();
-    playProposal();
+    return playProposal();
 }
 
 void startDaily() {
@@ -325,6 +397,8 @@ void saveCurrentToMyLevels() {
     saved->m_levelName = s_current->m_levelName;
     saved->m_levelString = s_current->m_levelString;
     saved->m_audioTrack = s_current->m_audioTrack;
+    saved->m_songID = s_current->m_songID;
+    saved->m_songIDs = s_current->m_songIDs;
     Notification::create(
         fmt::format("{} ajoute a tes niveaux crees", std::string(s_current->m_levelName)),
         NotificationIcon::Success
@@ -429,8 +503,10 @@ WaveConfig dailyConfig(int dateKey) {
     t.tm_hour = 12;
     std::time_t const tt = std::mktime(&t);
     long const day = tt > 0 ? static_cast<long>(tt / 86400) : dateKey;
-    cfg.mode = static_cast<WaveMode>(day % WAVE_MODE_COUNT);
-    cfg.difficulty = (day / WAVE_MODE_COUNT) % 2 == 0 ? 1 : 2;
+    // Rythme exclu : il dépend d'une analyse audio locale. Le défi garde la
+    // même rotation de 5 modes qu'en v0.3.
+    cfg.mode = static_cast<WaveMode>(day % ROTATION_MODE_COUNT);
+    cfg.difficulty = (day / ROTATION_MODE_COUNT) % 2 == 0 ? 1 : 2;
     cfg.length = LENGTH_VALUES[1];
     cfg.speed = 1;
     cfg.speedChanges = cfg.difficulty == 2;

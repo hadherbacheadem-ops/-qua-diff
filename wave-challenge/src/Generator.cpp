@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 // Génération du gameplay (trajectoire + surfaces) et API publique.
@@ -40,6 +41,12 @@ struct Info {
     std::vector<int> spam;    // 1 si la colonne vient d'un motif de spam
     int bpm = 0;
     int dual = 0, axis2 = 0, dualStart = 0, dualEnd = 0, wallStart = 0, wallEnd = 0, height = 0;
+    // Mode Rythme : instant visé de chaque virage (onset + décalage) et
+    // colonne où il a été posé ; instant de début de chaque colonne.
+    std::vector<long long> turnTargetUs;
+    std::vector<int> turnCol;
+    std::vector<long long> colStartUs;
+    int relax = 0;
 };
 Info g_last;
 Info const& last() { return g_last; }
@@ -116,6 +123,20 @@ WaveMode pickMixedMode(Rng& rng, WaveMode previous, bool hasPrevious) {
     }
 }
 
+// Phase de la grille de temps d'une musique analysée : instant (dans le
+// niveau) du premier onset fort, ramené dans [0, durée d'un temps).
+int rhythmPhaseMs(RhythmAnalysis const& ra, int offsetMs) {
+    if (ra.estimatedBpm <= 0) return 0;
+    int const beatMs = 60000 / ra.estimatedBpm;
+    for (auto const& o : ra.onsets) {
+        if (o.strength >= 0.6f) {
+            int const t = o.timeMs + offsetMs;
+            return ((t % beatMs) + beatMs) % beatMs;
+        }
+    }
+    return 0;
+}
+
 // ---------------------------------------------------------------------------
 // 1. Trajectoire
 
@@ -160,6 +181,8 @@ private:
     int m_pendingDual = 0;
     int m_pendingDualX = 0;
     int m_maxSpeed = 4;
+    // Instant de début de chaque colonne (µs), pour caler les onsets.
+    std::vector<int64_t> m_colT;
 
     int cols() const { return static_cast<int>(m_plan.cols.size()); }
     int lminReg() const { return lminRegular(m_diff, m_speed); }
@@ -194,6 +217,7 @@ private:
 
         int64_t const t0 = m_timeUs;
         int64_t const t1 = t0 + COL_US[m_speed];
+        m_colT.push_back(t0);
         if (m_beatUs > 0) {
             int64_t n = t0 <= m_firstUs ? 0 : (t0 - m_firstUs + m_beatUs - 1) / m_beatUs;
             if (m_firstUs + n * m_beatUs < t1) {
@@ -360,6 +384,7 @@ private:
 
     bool runPattern(PatternInstance const& inst, int stopCol);
     bool buildDual(int length);
+    bool buildRhythm(int length);
 };
 
 bool PathBuilder::runPattern(PatternInstance const& inst, int stopCol) {
@@ -416,11 +441,26 @@ bool PathBuilder::build() {
     m_speed = std::clamp(m_cfg.speed, 0, 4);
     int const length = std::max(m_cfg.length, 1);
 
-    // Chanson et synchro.
+    // Chanson et synchro. Musique custom : tempo et phase viennent de
+    // l'analyse rythmique si elle existe, sinon pas de synchro.
     auto const& song = officialSong(m_plan.songID);
-    m_plan.bpm = (m_cfg.musicSync && song.bpm > 0) ? song.bpm : 0;
-    m_plan.firstBeatMs = m_plan.bpm > 0 ? song.firstBeatMs : 0;
-    m_beatUs = m_plan.bpm > 0 ? 60000000LL / m_plan.bpm : 0;
+    RhythmAnalysis const* ra = (m_cfg.rhythm && m_cfg.rhythm->valid()) ? m_cfg.rhythm : nullptr;
+    if (m_cfg.customSongID > 0 || mode == WaveMode::Rhythm) {
+        m_plan.bpm = 0;
+        m_plan.firstBeatMs = 0;
+        if (ra && ra->estimatedBpm > 0 && (m_cfg.musicSync || mode == WaveMode::Rhythm)) {
+            m_plan.bpm = ra->estimatedBpm;
+            m_plan.firstBeatMs = rhythmPhaseMs(*ra, m_cfg.rhythmOffsetMs);
+        } else if (m_cfg.customSongID <= 0 && m_cfg.musicSync && song.bpm > 0) {
+            m_plan.bpm = song.bpm;
+            m_plan.firstBeatMs = song.firstBeatMs;
+        }
+    } else {
+        m_plan.bpm = (m_cfg.musicSync && song.bpm > 0) ? song.bpm : 0;
+        m_plan.firstBeatMs = m_plan.bpm > 0 ? song.firstBeatMs : 0;
+    }
+    // Mode Rythme : les temps (beat/downbeat) viennent des onsets, pas d'une grille.
+    m_beatUs = (m_plan.bpm > 0 && mode != WaveMode::Rhythm) ? 60000000LL / m_plan.bpm : 0;
     m_firstUs = m_plan.firstBeatMs * 1000LL;
 
     // Hauteur : il faut la place verticale pour le segment minimal le plus long.
@@ -485,6 +525,8 @@ bool PathBuilder::build() {
 
     if (dual) {
         if (!buildDual(length)) return false;
+    } else if (mode == WaveMode::Rhythm) {
+        if (!buildRhythm(length)) return false;
     } else {
         int const startCol = cols();
         int const target = startCol + length;
@@ -636,6 +678,273 @@ bool PathBuilder::buildDual(int length) {
     // La suite (descente puis glissade de sortie avec le portail bleu) est
     // faite par build() ; la glissade finale doit être sous l'axe.
     return true;
+}
+
+// Mode Rythme : un virage (changement d'input) par onset retenu.
+//
+// Temps : la musique démarre avec le niveau, donc l'instant d'une colonne est
+// la somme des durées des colonnes précédentes (vitesse colonne par colonne).
+// Un onset à t (ms, dans la chanson) donne un virage visé à
+// T = (t + rhythmOffsetMs) ms ; il est posé au début de la première colonne
+// dont le début atteint T - demi-colonne : erreur <= une demi-colonne.
+//
+// Sélection (gloutonne, des plus forts aux plus faibles) : seuil de force par
+// difficulté et par bande, écart minimal entre deux virages retenus
+// = (L_min + 1) colonnes à la vitesse du moment (la marge d'une colonne absorbe
+// la quantification aux deux bouts) ; L_min « spam » à l'intérieur d'une
+// rafale régulière détectée (>= 4 onsets à intervalles égaux à ±15 %),
+// L_min normal ailleurs.
+bool PathBuilder::buildRhythm(int length) {
+    RhythmAnalysis const* ra = m_cfg.rhythm;
+    if (!ra || !ra->valid()) return false;
+    int const relax = std::clamp(m_plan.rhythmRelax, 0, 3);
+    int64_t const offUs = static_cast<int64_t>(m_cfg.rhythmOffsetMs) * 1000;
+
+    m_portalsAllowed = false;
+    m_lo = 1;
+    m_hi = m_H - 1;
+    m_pattern = static_cast<int>(Pattern::Zigzag);
+
+    int const startCol = cols();
+    int const stopCol = startCol + length;
+
+    // Changements de vitesse aux débuts de section (calculés d'avance : la
+    // sélection des onsets dépend de la vitesse au moment de chaque virage).
+    struct SpeedAt {
+        int64_t t;
+        int speed;
+    };
+    std::vector<SpeedAt> sched{{0, m_speed}};
+    std::vector<int64_t> sectionUs;
+    for (int ms : ra->sectionStartsMs) {
+        int64_t const t = static_cast<int64_t>(ms) * 1000 + offUs;
+        if (t <= m_timeUs) continue;
+        sectionUs.push_back(t);
+        if (m_cfg.speedChanges) {
+            int const cur = sched.back().speed;
+            int const lo2 = std::max(0, cur - 1), hi2 = std::min(4, cur + 1);
+            int sp = m_rng.range(lo2, hi2 - 1);
+            if (sp >= cur) ++sp;
+            sched.push_back({t, sp});
+        }
+    }
+    auto speedAt = [&](int64_t t) {
+        int sp = sched.front().speed;
+        for (auto const& e : sched) {
+            if (e.t <= t) sp = e.speed;
+        }
+        return sp;
+    };
+
+    // Fin : fin de la chanson, plafonnée par la longueur demandée (en colonnes).
+    int64_t const songEndUs = static_cast<int64_t>(ra->durationMs) * 1000 + offUs;
+    int64_t capUs = m_timeUs;
+    for (int j = 0; j < length; ++j) capUs += COL_US[speedAt(capUs)];
+    int64_t const endUs = std::min(songEndUs, capUs);
+
+    // Premier virage possible : après la zone d'entrée et un segment minimal.
+    int64_t const firstUs = m_timeUs + lminRegular(m_diff, m_speed) * COL_US[m_speed];
+
+    // --- Candidats ---
+    static constexpr float THRESH[4][3] = {
+        {0.35f, 0.70f, 0.90f}, // Facile : temps forts, surtout graves
+        {0.25f, 0.35f, 0.60f}, // Normal
+        {0.15f, 0.20f, 0.30f}, // Difficile
+        {0.06f, 0.08f, 0.10f}, // Extrême : presque tout, charleston compris
+    };
+    struct Cand {
+        int64_t t;
+        float s;
+        int band;
+        int run; // -1 hors rafale, sinon numéro de rafale
+    };
+    std::vector<Cand> cand;
+    for (auto const& o : ra->onsets) {
+        int64_t const t = static_cast<int64_t>(o.timeMs) * 1000 + offUs;
+        if (t < firstUs || t > endUs - COL_US[speedAt(t)]) continue;
+        int const band = std::min<int>(o.band, 2);
+        float const thr = std::min(0.95f, THRESH[m_diff][band] + 0.1f * relax);
+        if (o.strength < thr) continue;
+        cand.push_back({t, o.strength, band, -1});
+    }
+    if (cand.empty()) return false;
+
+    auto regGapUs = [&](int64_t t) {
+        int const sp = speedAt(t);
+        return (lminRegular(m_diff, sp) + 1) * COL_US[sp];
+    };
+    auto spamGapUs = [&](int64_t t) {
+        int const sp = speedAt(t);
+        return (lminSpam(m_diff, sp) + 1) * COL_US[sp];
+    };
+
+    // Rafales régulières (charleston, roulements) : intervalles courts et égaux.
+    if (relax < 2) {
+        int const n = static_cast<int>(cand.size());
+        int runId = 0;
+        int i = 0;
+        while (i + 1 < n) {
+            int j = i + 1;
+            int64_t prevD = cand[j].t - cand[i].t;
+            if (prevD >= regGapUs(cand[i].t)) {
+                ++i;
+                continue;
+            }
+            while (j + 1 < n) {
+                int64_t const d = cand[j + 1].t - cand[j].t;
+                if (d >= regGapUs(cand[j].t) || std::abs(d - prevD) * 100 > prevD * 15) break;
+                prevD = d;
+                ++j;
+            }
+            if (j - i + 1 >= 4) {
+                for (int q = i; q <= j; ++q) cand[q].run = runId;
+                ++runId;
+            }
+            i = j;
+        }
+    }
+
+    // Sélection gloutonne par force décroissante.
+    std::vector<int> order(cand.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = static_cast<int>(i);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return cand[a].s > cand[b].s; });
+    std::vector<char> taken(cand.size(), 0);
+    auto gapOk = [&](Cand const& a, Cand const& b) { // a avant b
+        bool const burst = a.run >= 0 && a.run == b.run;
+        int64_t const need = burst ? std::max(spamGapUs(a.t), spamGapUs(b.t))
+                                   : std::max(regGapUs(a.t), regGapUs(b.t));
+        return b.t - a.t >= need;
+    };
+    for (int idx : order) {
+        Cand const& c = cand[idx];
+        bool ok = true;
+        for (int q = idx - 1; q >= 0 && ok; --q) {
+            if (taken[q]) {
+                ok = gapOk(cand[q], c);
+                break;
+            }
+        }
+        for (int q = idx + 1; q < static_cast<int>(cand.size()) && ok; ++q) {
+            if (taken[q]) {
+                ok = gapOk(c, cand[q]);
+                break;
+            }
+        }
+        if (ok) taken[idx] = 1;
+    }
+    std::vector<Cand> turns;
+    for (size_t i = 0; i < cand.size(); ++i) {
+        if (taken[i]) turns.push_back(cand[i]);
+    }
+    if (turns.size() < 2) return false;
+
+    // --- Émission ---
+    auto energyAt = [&](int64_t tUs) {
+        if (ra->energy.empty() || ra->hopMs <= 0) return 0.5f;
+        int64_t const ms = (tUs - offUs) / 1000;
+        int64_t idx = ms / ra->hopMs;
+        idx = std::clamp<int64_t>(idx, 0, static_cast<int64_t>(ra->energy.size()) - 1);
+        return std::clamp(ra->energy[static_cast<size_t>(idx)], 0.f, 1.f);
+    };
+    int const baseGap = paramsFor(WaveMode::Classic, m_diff).gap;
+    size_t nextSection = 0;
+    size_t nextSpeed = 1;
+    // Lissage de l'énergie sur ~0,5 s pour que le couloir ne tremble pas.
+    auto updateState = [&]() {
+        while (nextSection < sectionUs.size() && sectionUs[nextSection] <= m_timeUs) {
+            m_pendingSection = true;
+            m_forceSection = true;
+            ++nextSection;
+        }
+        while (nextSpeed < sched.size() && sched[nextSpeed].t <= m_timeUs) {
+            if (sched[nextSpeed].speed != m_speed) {
+                m_speed = sched[nextSpeed].speed;
+                m_pendingSpeedPortal = true;
+            }
+            ++nextSpeed;
+        }
+        float e = 0;
+        for (int d = -2; d <= 2; ++d) e += energyAt(m_timeUs + d * 125000);
+        e /= 5;
+        m_intensity = static_cast<int>(e * 100 + 0.5f);
+        // Énergie haute : couloir plus serré ; basse : plus large. Dernier
+        // niveau d'assouplissement : une ligne de plus partout.
+        int gap = baseGap + (e < 0.35f ? 1 : 0) - (e > 0.8f ? 1 : 0);
+        gap = std::max(2, gap) + (relax >= 3 ? 1 : 0);
+        m_tLow = gap / 2;
+        m_tHigh = gap - m_tLow;
+    };
+
+    // État : direction en cours et glissade éventuelle. On part de la
+    // glissade d'entrée au sol.
+    Slide sliding = Slide::Floor;
+    int dir = -1;
+    int segStart = startCol;
+    bool segSpam = false;
+    auto emitOne = [&]() {
+        updateState();
+        m_pattern = segSpam ? static_cast<int>(Pattern::SpamBurst) : static_cast<int>(Pattern::Zigzag);
+        Column c;
+        if (sliding == Slide::None && room(dir) >= 1) {
+            c.dy = dir * m_k;
+            push(c);
+            m_lastDir = dir;
+            m_lastKind = Slide::None;
+            m_travel += m_k;
+            return;
+        }
+        // Plus de place : la wave glisse sur la surface qu'elle vient d'atteindre
+        // (aucun changement d'input).
+        if (sliding == Slide::None) sliding = dir < 0 ? Slide::Floor : Slide::Ceiling;
+        c.slide = sliding;
+        push(c);
+        if (m_lastKind != sliding) m_travel = 0;
+        m_lastKind = sliding;
+        m_lastSlide = sliding;
+    };
+
+    auto& dbgT = wavegen_debug::g_last.turnTargetUs;
+    auto& dbgC = wavegen_debug::g_last.turnCol;
+    dbgT.clear();
+    dbgC.clear();
+    int placed = 0;
+    for (size_t i = 0; i <= turns.size(); ++i) {
+        bool const last = i == turns.size();
+        int64_t const T = last ? endUs : turns[i].t;
+        // Longueur minimale du segment en cours (sécurité : la sélection la
+        // garantit déjà, la quantification ne peut pas la faire passer dessous).
+        int const lmin = segSpam ? lminSpam(m_diff, m_speed) : lminReg();
+        while (cols() < stopCol + 40) {
+            int64_t const half = COL_US[m_speed] / 2;
+            bool const reached = m_timeUs + half >= T;
+            if (reached && (cols() - segStart >= lmin || segStart == startCol)) break;
+            if (cols() >= stopCol && cols() - segStart >= lmin) break;
+            emitOne();
+        }
+        if (last || cols() >= stopCol) break;
+        // Virage.
+        if (sliding == Slide::Floor) dir = 1;
+        else if (sliding == Slide::Ceiling) dir = -1;
+        else dir = -dir;
+        sliding = Slide::None;
+        segStart = cols();
+        segSpam = turns[i].run >= 0 && i + 1 < turns.size() && turns[i + 1].run == turns[i].run;
+        dbgT.push_back(static_cast<long long>(T));
+        dbgC.push_back(cols());
+        ++placed;
+    }
+    m_plan.rhythmTurns = placed;
+
+    // Temps (pulsations du rendu) : chaque virage ; temps fort si onset fort.
+    for (size_t i = 0; i < dbgC.size(); ++i) {
+        int const j = dbgC[i];
+        if (j < cols()) {
+            m_plan.cols[j].beat = true;
+            m_plan.cols[j].downbeat = turns[i].s >= 0.75f;
+        }
+    }
+    m_pattern = -1;
+    return placed >= 2;
 }
 
 // ---------------------------------------------------------------------------
@@ -844,7 +1153,11 @@ bool validate(Plan const& plan) { return validateImpl(plan); }
 bool buildPlan(WaveConfig const& cfg, Rng& rng, Plan& plan) {
     // Chanson : imposée, sinon tirée parmi celles au tempo connu (synchro
     // active) ou parmi toutes.
-    if (cfg.songID >= 0) {
+    if (cfg.customSongID > 0) {
+        // Musique custom (Newgrounds) : kA1 reste 0, l'ID custom est posé par
+        // le code Geode à partir de WaveLevel::customSongID.
+        plan.songID = 0;
+    } else if (cfg.songID >= 0) {
         plan.songID = std::clamp(cfg.songID, 0, OFFICIAL_SONG_COUNT - 1);
     } else if (cfg.musicSync) {
         int known[OFFICIAL_SONG_COUNT];
@@ -868,14 +1181,20 @@ using namespace wavegen;
 
 namespace {
 
-bool tryGenerate(WaveConfig const& cfg, uint32_t attemptSeed, WaveLevel& out) {
+bool tryGenerate(WaveConfig const& cfg, uint32_t attemptSeed, int rhythmRelax, WaveLevel& out) {
     Rng rng(attemptSeed);
     Plan plan;
+    plan.rhythmRelax = rhythmRelax;
     if (!buildPlan(cfg, rng, plan)) return false;
     out = WaveLevel{};
     renderLevel(cfg, plan, rng, out);
     out.songID = plan.songID;
-    out.songName = officialSong(plan.songID).name;
+    if (cfg.customSongID > 0) {
+        out.customSongID = cfg.customSongID;
+        out.songName = "Musique custom #" + std::to_string(cfg.customSongID);
+    } else {
+        out.songName = officialSong(plan.songID).name;
+    }
     out.bpm = plan.bpm;
     out.preview.y = plan.y;
     out.preview.floor = plan.F;
@@ -900,11 +1219,21 @@ bool tryGenerate(WaveConfig const& cfg, uint32_t attemptSeed, WaveLevel& out) {
     out.estimatedSeconds = static_cast<int>(seconds + 0.5);
     {
         auto& d = wavegen_debug::g_last;
+        auto turnT = std::move(d.turnTargetUs);
+        auto turnC = std::move(d.turnCol);
         d = {};
+        if (cfg.mode == WaveMode::Rhythm) {
+            d.turnTargetUs = std::move(turnT);
+            d.turnCol = std::move(turnC);
+        }
+        d.relax = plan.rhythmRelax;
         d.y = plan.y;
         d.F = plan.F;
         d.C = plan.C;
+        long long tUs = 0;
         for (auto const& c : plan.cols) {
+            d.colStartUs.push_back(tUs);
+            tUs += COL_US[std::clamp(c.speed, 0, 4)];
             d.speed.push_back(c.speed);
             bool up = c.dy > 0 || (c.dy == 0 && c.slide == Slide::Ceiling);
             d.input.push_back((up != c.gravityFlipped) ? 1 : 0);
@@ -934,6 +1263,7 @@ char const* waveModeName(WaveMode mode) {
         case WaveMode::Unorthodox: return "Unorthodox";
         case WaveMode::Mixed: return "Mixte";
         case WaveMode::Dual: return "Dual";
+        case WaveMode::Rhythm: return "Rythme";
         default: return "Classique";
     }
 }
@@ -945,6 +1275,7 @@ char const* waveModeDescription(WaveMode mode) {
             return "Glissades, couloir de largeur variable, changements de taille et de gravité.";
         case WaveMode::Mixed: return "Enchaîne des sections Classique, Spam et Unorthodox.";
         case WaveMode::Dual: return "Deux waves en miroir dans des couloirs symétriques.";
+        case WaveMode::Rhythm: return "Le niveau suit la musique : un virage sur chaque attaque marquante.";
         default: return "Couloir régulier qui ondule, avec des segments de longueur variée.";
     }
 }
@@ -956,13 +1287,15 @@ char const* waveDifficultyName(int difficulty) {
 
 WaveLevel generateWaveLevel(WaveConfig const& config) {
     WaveLevel out;
+    // Mode Rythme : seuils assouplis tous les 5 essais (0..3).
+    bool const rhythm = config.mode == WaveMode::Rhythm;
     for (int attempt = 0; attempt < MAX_ATTEMPTS; ++attempt) {
-        if (tryGenerate(config, derivedSeed(config.seed, attempt), out)) return out;
+        if (tryGenerate(config, derivedSeed(config.seed, attempt), rhythm ? attempt / 5 : 0, out)) return out;
     }
     WaveConfig fallback = config;
     fallback.mode = WaveMode::Classic;
     for (int attempt = 0; attempt < MAX_ATTEMPTS; ++attempt) {
-        if (tryGenerate(fallback, derivedSeed(config.seed, attempt), out)) {
+        if (tryGenerate(fallback, derivedSeed(config.seed, attempt), 0, out)) {
             out.usedFallback = true;
             return out;
         }
