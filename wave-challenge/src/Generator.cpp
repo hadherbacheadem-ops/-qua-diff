@@ -166,6 +166,10 @@ bool buildPath(WaveConfig const& cfg, Rng& rng, Plan& plan) {
     int segLen = 0;
     int sizeAt = -1; // index dans la glissade où poser un portail de taille
     int tLow = 1, tHigh = 1;
+    // Lignes parcourues en diagonale depuis la dernière glissade : passer d'une
+    // glissade au sol à une glissade au plafond (ou l'inverse) demande au moins
+    // 2 lignes, sinon le couloir aurait moins de 2 lignes de haut.
+    int travel = 0;
 
     auto bounds = [&](WaveMode m, int& lo, int& hi) {
         ModeParams p = paramsFor(m, diff);
@@ -202,7 +206,7 @@ bool buildPath(WaveConfig const& cfg, Rng& rng, Plan& plan) {
             // Sens imposé à la sortie d'une glissade.
             int forcedDir = lastKind == Slide::Floor ? 1 : lastKind == Slide::Ceiling ? -1 : 0;
             kind = Slide::None;
-            if (cur == WaveMode::Unorthodox && forcedDir == 0 && rng.chance(35)) {
+            if (cur == WaveMode::Unorthodox && forcedDir == 0 && travel >= 2 && rng.chance(35)) {
                 // Glissade : au sol si on descendait, au plafond si on montait.
                 // On garde la place de repartir dans l'autre sens (k pouvant devenir 2).
                 if (dir < 0 && y + 2 <= hi && y <= H - 2) kind = Slide::Floor;
@@ -248,6 +252,7 @@ bool buildPath(WaveConfig const& cfg, Rng& rng, Plan& plan) {
             if (next < 0 || next > H) return false;
             c.dy = next - y;
             y = next;
+            travel += std::abs(c.dy);
             lastKind = Slide::None;
         } else {
             c.dy = 0;
@@ -257,6 +262,7 @@ bool buildPath(WaveConfig const& cfg, Rng& rng, Plan& plan) {
                 k = 3 - k; // l'angle change pour la suite ; sans effet pendant la glissade
             }
             lastKind = kind;
+            travel = 0;
         }
         --remaining;
 
