@@ -105,6 +105,8 @@ std::string encodeShareCode(WaveConfig const& cfg) {
     w.put(static_cast<uint32_t>(std::clamp(cfg.speed, 0, 4)), 3);
     w.put(cfg.mini ? 1u : 0u, 1);
     w.put(cfg.speedChanges ? 1u : 0u, 1);
+    w.put(cfg.sizeChanges ? 1u : 0u, 1);
+    w.put(static_cast<uint32_t>(std::clamp(cfg.gap, 0, SHARE_MAX_GAP)), 4);
     w.put(cfg.musicSync ? 1u : 0u, 1);
     if (cfg.customSongID > 0) {
         w.put(1, 1);
@@ -160,7 +162,8 @@ bool decodeShareCode(std::string const& text, WaveConfig& out) {
     }
 
     BitReader r(bits);
-    uint32_t mode, diffKind, diff = 0, skill = 0, length, height, speed, mini, speedChanges, sync, songKind;
+    uint32_t mode, diffKind, diff = 0, skill = 0, length, height, speed, mini, speedChanges, sizeChanges, gap, sync,
+        songKind;
     uint32_t song = 0, custom = 0, theme, seed, crc;
     if (!r.get(3, mode) || !r.get(1, diffKind)) return false;
     if (diffKind) {
@@ -169,7 +172,7 @@ bool decodeShareCode(std::string const& text, WaveConfig& out) {
         return false;
     }
     if (!r.get(11, length) || !r.get(5, height) || !r.get(3, speed) || !r.get(1, mini) ||
-        !r.get(1, speedChanges) || !r.get(1, sync) || !r.get(1, songKind)) {
+        !r.get(1, speedChanges) || !r.get(1, sizeChanges) || !r.get(4, gap) || !r.get(1, sync) || !r.get(1, songKind)) {
         return false;
     }
     if (songKind) {
@@ -207,6 +210,8 @@ bool decodeShareCode(std::string const& text, WaveConfig& out) {
     out.speed = static_cast<int>(speed);
     out.mini = mini != 0;
     out.speedChanges = speedChanges != 0;
+    out.sizeChanges = sizeChanges != 0;
+    out.gap = static_cast<int>(gap);
     out.musicSync = sync != 0;
     out.customSongID = songKind ? static_cast<int>(custom) : 0;
     out.songID = songKind ? -1 : static_cast<int>(song) - 1;
