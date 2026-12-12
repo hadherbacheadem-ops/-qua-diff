@@ -10,10 +10,12 @@
 //   1. Décimation vers ~22 kHz (moyenne par blocs).
 //   2. STFT : fenêtre de Hann de 1024 échantillons, pas de 512 (~23 ms).
 //   3. Flux spectral par bande sur le spectre compressé log(1 + 100|X|) :
-//        SF_b(t) = somme sur la bande b de max(0, |X_t(f)| - |X_{t-1}(f)|)
+//        SF_b(t) = moyenne sur la bande b de max(0, L_t(f) - max(L_{t-1}(f-1..f+1)))
+//      (SuperFlux : le max sur ±1 bin de la trame précédente neutralise le vibrato)
 //      Bandes : graves < 200 Hz, médiums 200-2000 Hz, aigus > 2000 Hz.
 //   4. Pics par bande : maximum local (±3 trames) au-dessus d'un seuil
-//      adaptatif (moyenne + k·écart-type sur ±0,5 s) et d'un plancher absolu
+//      adaptatif (moyenne + 1,5·écart-type sur ±0,5 s, ou 5× la médiane
+//      locale ; et toujours >= 2,5× la médiane locale) et d'un plancher absolu
 //      (contre les faux onsets dans le silence) ; 50 ms minimum entre deux
 //      onsets d'une même bande.
 //   5. Fusion des bandes : deux onsets à moins de 30 ms → on garde le plus fort.
@@ -200,8 +202,8 @@ RhythmAnalysis analyzeRhythm(float const* samples, int count, int sampleRate) {
     for (int i = 0; i < FFT_SIZE; ++i)
         window[i] = 0.5f - 0.5f * std::cos(2.f * 3.14159265358979f * static_cast<float>(i) / (FFT_SIZE - 1));
     int const bins = FFT_SIZE / 2 + 1;
-    int const lowBin = std::max(1, static_cast<int>(BAND_LOW_HZ * FFT_SIZE / sr));
-    int const highBin = std::max(lowBin + 1, static_cast<int>(BAND_HIGH_HZ * FFT_SIZE / sr));
+    int const lowBin = std::max(1, static_cast<int>(BAND_LOW_HZ * FFT_SIZE / static_cast<float>(sr)));
+    int const highBin = std::max(lowBin + 1, static_cast<int>(BAND_HIGH_HZ * FFT_SIZE / static_cast<float>(sr)));
     std::vector<float> prev(bins, 0.f), cur(bins, 0.f);
     std::vector<std::vector<float>> odf(BANDS, std::vector<float>(std::max(0, frames), 0.f));
     std::vector<float> total(std::max(0, frames), 0.f);

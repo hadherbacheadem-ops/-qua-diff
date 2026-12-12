@@ -690,8 +690,9 @@ bool PathBuilder::buildDual(int length) {
 //
 // Sélection (gloutonne, des plus forts aux plus faibles) : seuil de force par
 // difficulté et par bande, écart minimal entre deux virages retenus
-// = (L_min + 1) colonnes à la vitesse du moment (la marge d'une colonne absorbe
-// la quantification aux deux bouts) ; L_min « spam » à l'intérieur d'une
+// = L_min colonnes à la vitesse du moment (si T_b - T_a >= L_min colonnes,
+// les colonnes de virage, ceil((T - demi-colonne) / colonne), sont aussi
+// espacées d'au moins L_min) ; L_min « spam » à l'intérieur d'une
 // rafale régulière détectée (>= 4 onsets à intervalles égaux à ±15 %),
 // L_min normal ailleurs.
 bool PathBuilder::buildRhythm(int length) {
@@ -701,7 +702,11 @@ bool PathBuilder::buildRhythm(int length) {
     int64_t const offUs = static_cast<int64_t>(m_cfg.rhythmOffsetMs) * 1000;
 
     m_portalsAllowed = false;
-    m_lo = 1;
+    // Bande de la wave : tout le niveau. Bas à 0 (comme la glissade d'entrée) :
+    // toutes les glissades au sol sont à la même hauteur, sinon une glissade à
+    // y=1 juste après une montée d'une colonne depuis y=0 serait impossible
+    // (le sol devrait monter sous la wave sans marge).
+    m_lo = 0;
     m_hi = m_H - 1;
     m_pattern = static_cast<int>(Pattern::Zigzag);
 
@@ -746,6 +751,10 @@ bool PathBuilder::buildRhythm(int length) {
     int64_t const firstUs = m_timeUs + lminRegular(m_diff, m_speed) * COL_US[m_speed];
 
     // --- Candidats ---
+    // Assouplissement (essais successifs) : seuils divisés par 2, puis nuls,
+    // puis couloir élargi d'une ligne. Utile quand un passage calme ne
+    // contient aucun onset assez fort (sinon pas assez de virages).
+    static constexpr float RELAX_SCALE[4] = {1.f, 0.5f, 0.f, 0.f};
     static constexpr float THRESH[4][3] = {
         {0.35f, 0.70f, 0.90f}, // Facile : temps forts, surtout graves
         {0.25f, 0.35f, 0.60f}, // Normal
@@ -763,7 +772,7 @@ bool PathBuilder::buildRhythm(int length) {
         int64_t const t = static_cast<int64_t>(o.timeMs) * 1000 + offUs;
         if (t < firstUs || t > endUs - COL_US[speedAt(t)]) continue;
         int const band = std::min<int>(o.band, 2);
-        float const thr = std::min(0.95f, THRESH[m_diff][band] + 0.1f * relax);
+        float const thr = THRESH[m_diff][band] * RELAX_SCALE[relax];
         if (o.strength < thr) continue;
         cand.push_back({t, o.strength, band, -1});
     }
@@ -771,15 +780,15 @@ bool PathBuilder::buildRhythm(int length) {
 
     auto regGapUs = [&](int64_t t) {
         int const sp = speedAt(t);
-        return (lminRegular(m_diff, sp) + 1) * COL_US[sp];
+        return lminRegular(m_diff, sp) * COL_US[sp];
     };
     auto spamGapUs = [&](int64_t t) {
         int const sp = speedAt(t);
-        return (lminSpam(m_diff, sp) + 1) * COL_US[sp];
+        return lminSpam(m_diff, sp) * COL_US[sp];
     };
 
     // Rafales régulières (charleston, roulements) : intervalles courts et égaux.
-    if (relax < 2) {
+    {
         int const n = static_cast<int>(cand.size());
         int runId = 0;
         int i = 0;
@@ -880,6 +889,7 @@ bool PathBuilder::buildRhythm(int length) {
     Slide sliding = Slide::Floor;
     int dir = -1;
     int segStart = startCol;
+    int64_t segStartUs = m_timeUs;
     bool segSpam = false;
     auto emitOne = [&]() {
         updateState();
@@ -911,14 +921,15 @@ bool PathBuilder::buildRhythm(int length) {
     for (size_t i = 0; i <= turns.size(); ++i) {
         bool const last = i == turns.size();
         int64_t const T = last ? endUs : turns[i].t;
-        // Longueur minimale du segment en cours (sécurité : la sélection la
-        // garantit déjà, la quantification ne peut pas la faire passer dessous).
-        int const lmin = segSpam ? lminSpam(m_diff, m_speed) : lminReg();
+        // Durée minimale du segment en cours, en temps (sécurité : la
+        // sélection la garantit déjà à vitesse constante).
+        int64_t const needUs = segSpam ? spamUs(m_diff) : regularUs(m_diff);
         while (cols() < stopCol + 40) {
+            updateState(); // vitesse de la PROCHAINE colonne avant de tester l'arrivée
             int64_t const half = COL_US[m_speed] / 2;
-            bool const reached = m_timeUs + half >= T;
-            if (reached && (cols() - segStart >= lmin || segStart == startCol)) break;
-            if (cols() >= stopCol && cols() - segStart >= lmin) break;
+            bool const longEnough = m_timeUs - segStartUs >= needUs || segStart == startCol;
+            if (m_timeUs + half >= T && longEnough) break;
+            if (cols() >= stopCol && longEnough) break;
             emitOne();
         }
         if (last || cols() >= stopCol) break;
@@ -928,6 +939,7 @@ bool PathBuilder::buildRhythm(int length) {
         else dir = -dir;
         sliding = Slide::None;
         segStart = cols();
+        segStartUs = m_timeUs;
         segSpam = turns[i].run >= 0 && i + 1 < turns.size() && turns[i + 1].run == turns[i].run;
         dbgT.push_back(static_cast<long long>(T));
         dbgC.push_back(cols());

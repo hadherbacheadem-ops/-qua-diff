@@ -56,6 +56,7 @@ char const* modeAscii(WaveMode m) {
         case WaveMode::Unorthodox: return "Unorthodox";
         case WaveMode::Mixed: return "Mixte";
         case WaveMode::Dual: return "Dual";
+        case WaveMode::Rhythm: return "Rythme";
         default: return "Classique";
     }
 }
@@ -212,8 +213,10 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
         }
 
         // Pulsations sur le tempo.
-        if (plan.bpm > 0 && c.beat && j >= LEAD_IN && j < endStart) {
-            double const beatSec = 60.0 / plan.bpm;
+        // Mode Rythme : un temps par virage, même si aucun tempo n'a été estimé.
+        bool const pulses = plan.bpm > 0 || cfg.mode == WaveMode::Rhythm;
+        if (pulses && c.beat && j >= LEAD_IN && j < endStart) {
+            double const beatSec = plan.bpm > 0 ? 60.0 / plan.bpm : 0.5;
             if (c.downbeat) {
                 b.pulseChannel(x, triggerY + 210, CH_ACCENT, theme.flash(), 0.0, 0.03,
                                std::min(0.35, beatSec * 0.7));
@@ -277,7 +280,10 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
         auto const& song = officialSong(plan.songID);
         b.text(5 * 30, c0 * 30 * 3 / 4, std::string(modeAscii(cfg.mode)) + " - " + difficultyAscii(cfg.difficulty), 0.45);
         b.text(5 * 30, c0 * 30 / 2, "#" + std::to_string(cfg.seed), 0.35);
-        b.text(5 * 30, c0 * 30 / 4, std::string("Musique : ") + song.name, 0.3);
+        std::string const songText = cfg.customSongID > 0
+            ? "Musique custom #" + std::to_string(cfg.customSongID)
+            : std::string(song.name);
+        b.text(5 * 30, c0 * 30 / 4, "Musique : " + songText, 0.3);
     }
 
     // En-tête.
