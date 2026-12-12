@@ -236,13 +236,13 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
         int const before = b.count();
         int j = rng.range(2, 8);
         while (j < N + 10) {
-            bool const far = rng.chance(50);
+            bool const isFar = rng.chance(50);
             int const row = rng.range(-1, topRow + 4);
-            int const scale = far ? rng.range(4, 7) : rng.range(2, 4);
+            int const scale = isFar ? rng.range(4, 7) : rng.range(2, 4);
             int const rotation = rng.chance(50) ? 45 : 0;
             std::string extra = ",21,3,22,3,96,1,121,1,64,1,67,1,32," + std::to_string(scale) + ",24," +
-                                std::to_string(far ? ZLAYER_B5 : ZLAYER_B4) + ",57," +
-                                std::to_string(far ? GROUP_PARALLAX_FAR : GROUP_PARALLAX_NEAR);
+                                std::to_string(isFar ? ZLAYER_B5 : ZLAYER_B4) + ",57," +
+                                std::to_string(isFar ? GROUP_PARALLAX_FAR : GROUP_PARALLAX_NEAR);
             if (rotation) extra += ",6," + std::to_string(rotation);
             b.obj(BLOCK_ID, j * 30 + rng.range(0, 29), row * 30 + 15, extra);
             j += rng.range(9, 18);
