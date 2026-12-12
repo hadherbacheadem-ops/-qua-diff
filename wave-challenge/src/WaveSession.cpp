@@ -1,6 +1,7 @@
 #include "WaveSession.hpp"
 
 #include <algorithm>
+#include <ctime>
 #include <random>
 
 using namespace geode::prelude;
@@ -11,34 +12,142 @@ namespace {
 
 // Niveau généré en cours : niveau « éditeur » temporaire, jamais enregistré.
 Ref<GJGameLevel> s_current;
+SessionKind s_kind = SessionKind::None;
+uint32_t s_currentSeed = 0;
 int s_currentMode = 0;
 bool s_currentCompleted = false;
+int s_currentDailyKey = 0;
+
 bool s_autoStart = false;
+bool s_launching = false;
+
+Proposal s_proposal;
+uint32_t s_randomSeed = 0; // seed aléatoire de la proposition (si aucune seed saisie)
+
+// Survie.
+bool s_survivalActive = false;
+int s_survivalStage = 1;
+int s_survivalLives = SURVIVAL_LIVES;
+uint32_t s_survivalRunSeed = 0;
+bool s_survivalGameOver = false;
+int s_survivalLastCleared = 0;
+bool s_survivalNewRecord = false;
 
 uint32_t randomSeed() {
     static std::random_device rd;
     return rd() % 999999999u + 1u;
 }
 
-uint32_t parseSeed(std::string const& text) {
-    if (text.empty()) return 0;
-    uint64_t value = 0;
-    for (char c : text) {
-        if (c < '0' || c > '9') return 0;
-        value = value * 10 + static_cast<uint64_t>(c - '0');
-        if (value > 999999999ull) return 999999999u;
+uint32_t mix(uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+WaveConfig baseConfig() {
+    WaveConfig cfg;
+    cfg.height = static_cast<int>(Mod::get()->getSettingValue<int64_t>("height"));
+    cfg.yOffset = static_cast<int>(Mod::get()->getSettingValue<int64_t>("y-offset"));
+    return cfg;
+}
+
+WaveConfig menuConfig(uint32_t seed) {
+    WaveConfig cfg = baseConfig();
+    cfg.mode = static_cast<WaveMode>(selectedMode());
+    cfg.difficulty = selectedDifficulty();
+    cfg.length = LENGTH_VALUES[selectedLengthIndex()];
+    cfg.mini = selectedMini();
+    cfg.speed = selectedSpeed();
+    cfg.speedChanges = selectedSpeedChanges();
+    cfg.musicSync = selectedMusicSync();
+    cfg.songID = selectedSong();
+    cfg.seed = seed;
+    return cfg;
+}
+
+std::string modeLabel(WaveMode mode) {
+    return displayText(waveModeName(mode));
+}
+
+// Crée le niveau temporaire et lance le PlayLayer.
+void launch(WaveConfig const& cfg, WaveLevel const& result, SessionKind kind, std::string const& name) {
+    if (s_launching) return;
+    s_launching = true;
+
+    log::info("Wave challenge : contexte {}, mode {}, seed {}, {} objets",
+              static_cast<int>(kind), static_cast<int>(cfg.mode), cfg.seed, result.objectCount);
+
+    auto level = GJGameLevel::create();
+    level->m_levelName = name;
+    level->m_creatorName = "Random Wave Challenges";
+    // Format des niveaux sauvegardés par GD : gzip + base64.
+    level->m_levelString = ZipUtils::compressString(result.levelString, false, 0, 0);
+    level->m_levelType = GJLevelType::Editor;
+    level->m_audioTrack = result.songID;
+    level->m_isEditable = true;
+    level->m_levelVersion = 1;
+
+    s_current = level;
+    s_kind = kind;
+    s_currentSeed = cfg.seed;
+    s_currentMode = static_cast<int>(cfg.mode);
+    s_currentCompleted = false;
+
+    CCDirector::get()->replaceScene(CCTransitionFade::create(0.5f, PlayLayer::scene(level, false)));
+
+    if (result.usedFallback) {
+        Notification::create("Generation simplifiee : mode plus simple utilise", NotificationIcon::Info)->show();
     }
-    return static_cast<uint32_t>(value);
+}
+
+WaveConfig survivalConfig(int stage) {
+    WaveConfig cfg = baseConfig();
+    uint32_t const h = mix(s_survivalRunSeed + static_cast<uint32_t>(stage) * 7919u);
+    cfg.seed = h % 999999999u + 1u;
+    cfg.length = 80 + std::min(40, (stage - 1) * 4);
+    cfg.difficulty = std::min(3, (stage - 1) / 3);
+    cfg.speed = 1 + std::min(2, (stage - 1) / 4); // 1x, 2x, 3x
+    cfg.speedChanges = stage >= 8;
+    cfg.musicSync = true;
+    cfg.songID = -1;
+    cfg.mini = stage >= 6 && (h >> 8) % 3 == 0;
+    if (stage <= 2) {
+        cfg.mode = WaveMode::Classic;
+    } else if (stage <= 4) {
+        cfg.mode = (h >> 4) % 2 == 0 ? WaveMode::Classic : WaveMode::Spam;
+    } else if (stage <= 7) {
+        cfg.mode = static_cast<WaveMode>((h >> 4) % 3); // Classique, Spam, Unorthodox
+    } else {
+        cfg.mode = static_cast<WaveMode>((h >> 4) % WAVE_MODE_COUNT);
+    }
+    return cfg;
+}
+
+void endSurvival(bool gameOver) {
+    if (!s_survivalActive) return;
+    s_survivalActive = false;
+    int const cleared = s_survivalStage - 1;
+    int const best = survivalBest();
+    s_survivalNewRecord = cleared > best;
+    if (s_survivalNewRecord) setSavedInt("survival-best", cleared);
+    s_survivalLastCleared = cleared;
+    s_survivalGameOver = gameOver;
 }
 
 } // namespace
 
-int savedInt(char const* key, int def, int min, int max) {
+// ---------------------------------------------------------------------------
+// Options
+
+int savedInt(std::string const& key, int def, int min, int max) {
     auto value = Mod::get()->getSavedValue<int64_t>(key, static_cast<int64_t>(def));
     return static_cast<int>(std::clamp<int64_t>(value, min, max));
 }
 
-void setSavedInt(char const* key, int value) {
+void setSavedInt(std::string const& key, int value) {
     Mod::get()->setSavedValue<int64_t>(key, static_cast<int64_t>(value));
 }
 
@@ -48,8 +157,15 @@ int selectedLengthIndex() { return savedInt("length-index", 1, 0, LENGTH_COUNT -
 int selectedSpeed() { return savedInt("speed", 1, 0, SPEED_COUNT - 1); }
 bool selectedMini() { return savedInt("mini", 0, 0, 1) != 0; }
 bool selectedSpeedChanges() { return savedInt("speed-changes", 0, 0, 1) != 0; }
+bool selectedMusicSync() { return savedInt("music-sync", 1, 0, 1) != 0; }
+int selectedSong() { return savedInt("song", -1, -1, SONG_COUNT - 1); }
+
 std::string selectedSeedText() {
     return Mod::get()->getSavedValue<std::string>("seed", std::string());
+}
+
+void setSelectedSeedText(std::string const& text) {
+    Mod::get()->setSavedValue<std::string>("seed", text);
 }
 
 std::string displayText(std::string const& in) {
@@ -73,52 +189,155 @@ std::string displayText(std::string const& in) {
                 break;
             }
         }
-        if (!replaced) {
-            unsigned char c = static_cast<unsigned char>(in[i]);
-            if (c < 0x80) out += in[i];
-            else if (in.compare(i, 3, "\xE2\x80\x99") == 0) { out += '\''; i += 2; } // apostrophe typographique
+        if (replaced) continue;
+        unsigned char c = static_cast<unsigned char>(in[i]);
+        if (c < 0x80) {
+            out += in[i];
+            ++i;
+        } else if (in.compare(i, 3, "\xE2\x80\x99") == 0) { // apostrophe typographique
+            out += '\'';
+            i += 3;
+        } else if (in.compare(i, 2, "\xC2\xB7") == 0) { // point médian
+            out += '-';
+            i += 2;
+        } else {
             ++i; // autres octets non ASCII : ignorés
         }
     }
     return out;
 }
 
-void playNewChallenge(bool useTypedSeed) {
-    uint32_t seed = useTypedSeed ? parseSeed(selectedSeedText()) : 0;
-    if (seed == 0) seed = randomSeed();
+std::string formatDuration(int seconds) {
+    seconds = std::max(0, seconds);
+    return fmt::format("{}:{:02}", seconds / 60, seconds % 60);
+}
 
-    WaveConfig cfg;
-    cfg.mode = static_cast<WaveMode>(selectedMode());
-    cfg.difficulty = selectedDifficulty();
-    cfg.length = LENGTH_VALUES[selectedLengthIndex()];
-    cfg.height = static_cast<int>(Mod::get()->getSettingValue<int64_t>("height"));
-    cfg.mini = selectedMini();
-    cfg.speed = selectedSpeed();
-    cfg.speedChanges = selectedSpeedChanges();
-    cfg.seed = seed;
-    cfg.yOffset = static_cast<int>(Mod::get()->getSettingValue<int64_t>("y-offset"));
+// ---------------------------------------------------------------------------
+// Proposition
 
-    auto result = generateWaveLevel(cfg);
-    log::info("Wave challenge : mode {}, seed {}, {} objets", static_cast<int>(cfg.mode), seed, result.objectCount);
+Proposal const& proposal() {
+    if (!s_proposal.valid) refreshProposal();
+    return s_proposal;
+}
 
-    auto level = GJGameLevel::create();
-    level->m_levelName = fmt::format("Wave #{} {}", seed, displayText(waveModeName(cfg.mode)));
-    level->m_creatorName = "Random Wave Challenges";
-    // Format des niveaux sauvegardés par GD : gzip + base64.
-    level->m_levelString = ZipUtils::compressString(result.levelString, false, 0, 0);
-    level->m_levelType = GJLevelType::Editor;
-    level->m_audioTrack = result.songID;
-    level->m_isEditable = true;
-    level->m_levelVersion = 1;
+uint32_t parseSeed(std::string const& text) {
+    if (text.empty()) return 0;
+    uint64_t value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') return 0;
+        value = value * 10 + static_cast<uint64_t>(c - '0');
+        if (value > 999999999ull) return 999999999u;
+    }
+    return static_cast<uint32_t>(value);
+}
 
-    s_current = level;
-    s_currentMode = static_cast<int>(cfg.mode);
-    s_currentCompleted = false;
+void refreshProposal() {
+    uint32_t seed = parseSeed(selectedSeedText());
+    if (seed == 0) {
+        if (s_randomSeed == 0) s_randomSeed = randomSeed();
+        seed = s_randomSeed;
+    }
+    s_proposal.config = menuConfig(seed);
+    s_proposal.level = generateWaveLevel(s_proposal.config);
+    s_proposal.valid = true;
+}
 
-    CCDirector::get()->replaceScene(CCTransitionFade::create(0.5f, PlayLayer::scene(level, false)));
+void rerollProposal() {
+    s_randomSeed = randomSeed();
+    setSelectedSeedText("");
+    refreshProposal();
+}
 
-    if (result.usedFallback) {
-        Notification::create("Generation simplifiee : mode Classique utilise", NotificationIcon::Info)->show();
+// ---------------------------------------------------------------------------
+// Lancements
+
+void playProposal() {
+    if (s_launching) return;
+    if (s_survivalActive) endSurvival(false);
+    auto const& p = proposal();
+    launch(p.config, p.level, SessionKind::Normal,
+           fmt::format("Wave #{} {}", p.config.seed, modeLabel(p.config.mode)));
+}
+
+void playNextNormal() {
+    if (s_launching) return;
+    s_randomSeed = randomSeed();
+    setSelectedSeedText("");
+    refreshProposal();
+    playProposal();
+}
+
+void startDaily() {
+    if (s_launching) return;
+    if (s_survivalActive) endSurvival(false);
+    int const key = todayKey();
+    auto cfg = dailyConfig(key);
+    auto level = generateWaveLevel(cfg);
+    s_currentDailyKey = key;
+    launch(cfg, level, SessionKind::Daily,
+           fmt::format("Defi du {:02}/{:02} {}", key % 100, (key / 100) % 100, modeLabel(cfg.mode)));
+}
+
+void startSurvival() {
+    if (s_launching) return;
+    s_survivalActive = true;
+    s_survivalStage = 1;
+    s_survivalLives = SURVIVAL_LIVES;
+    s_survivalRunSeed = randomSeed();
+    s_survivalGameOver = false;
+    playSurvivalStage();
+}
+
+void playSurvivalStage() {
+    if (s_launching || !s_survivalActive) return;
+    auto cfg = survivalConfig(s_survivalStage);
+    auto level = generateWaveLevel(cfg);
+    launch(cfg, level, SessionKind::Survival,
+           fmt::format("Survie - etape {} {}", s_survivalStage, modeLabel(cfg.mode)));
+}
+
+void playCatalogue() {
+    if (s_launching) return;
+    if (s_survivalActive) endSurvival(false);
+    WaveConfig cfg = baseConfig();
+    cfg.seed = 0;
+    auto level = generateCatalogueLevel(cfg.yOffset);
+    launch(cfg, level, SessionKind::Catalogue, "Catalogue (debug)");
+}
+
+void clearLaunchGuard() { s_launching = false; }
+
+// ---------------------------------------------------------------------------
+// Contexte
+
+SessionKind currentKind() { return s_kind; }
+
+bool isGenerated(GJGameLevel* level) {
+    return level && s_current && level == s_current.data();
+}
+
+uint32_t currentSeed() { return s_currentSeed; }
+
+void saveCurrentToMyLevels() {
+    if (!s_current) return;
+    auto saved = GameLevelManager::sharedState()->createNewLevel();
+    if (!saved) return;
+    saved->m_levelName = s_current->m_levelName;
+    saved->m_levelString = s_current->m_levelString;
+    saved->m_audioTrack = s_current->m_audioTrack;
+    Notification::create(
+        fmt::format("{} ajoute a tes niveaux crees", std::string(s_current->m_levelName)),
+        NotificationIcon::Success
+    )->show();
+}
+
+void copySeedToClipboard(uint32_t seed) {
+    if (seed == 0) return;
+    auto text = std::to_string(seed);
+    if (utils::clipboard::write(text)) {
+        Notification::create(fmt::format("Seed {} copiee", text), NotificationIcon::Success)->show();
+    } else {
+        Notification::create("Impossible de copier la seed", NotificationIcon::Error)->show();
     }
 }
 
@@ -130,31 +349,106 @@ bool consumeAutoStart() {
     return value;
 }
 
-bool isGenerated(GJGameLevel* level) {
-    return level && s_current && level == s_current.data();
+// ---------------------------------------------------------------------------
+// Événements
+
+void onAttemptDeath(int percent, bool practice) {
+    if (practice) return;
+    if (s_kind == SessionKind::Daily) {
+        auto key = fmt::format("daily-{}-best", s_currentDailyKey);
+        if (percent > savedInt(key, 0, 0, 100)) setSavedInt(key, std::clamp(percent, 0, 100));
+    } else if (s_kind == SessionKind::Survival && s_survivalActive) {
+        s_survivalLives = std::max(0, s_survivalLives - 1);
+        if (s_survivalLives == 0) endSurvival(true);
+    }
 }
 
-void saveCurrentToMyLevels() {
-    if (!s_current) return;
-    auto saved = GameLevelManager::sharedState()->createNewLevel();
-    saved->m_levelName = s_current->m_levelName;
-    saved->m_levelString = s_current->m_levelString;
-    saved->m_audioTrack = s_current->m_audioTrack;
-    Notification::create(
-        fmt::format("{} ajoute a tes niveaux crees", std::string(s_current->m_levelName)),
-        NotificationIcon::Success
-    )->show();
+void onLevelCompleted(bool practice) {
+    if (practice || s_currentCompleted) return; // une seule fois par niveau généré
+    s_currentCompleted = true;
+    if (s_kind == SessionKind::Catalogue) return;
+
+    auto key = fmt::format("completed-{}", s_currentMode);
+    setSavedInt(key, completedCount(s_currentMode) + 1);
+
+    if (s_kind == SessionKind::Daily) {
+        setSavedInt(fmt::format("daily-{}-best", s_currentDailyKey), 100);
+        setSavedInt(fmt::format("daily-{}-done", s_currentDailyKey), 1);
+    } else if (s_kind == SessionKind::Survival && s_survivalActive) {
+        ++s_survivalStage; // étape franchie : la suivante sera lancée par l'écran de fin
+    }
 }
+
+void onLeftGeneratedLevel() {
+    // Quitter une partie de survie sans passer par « étape suivante » = abandon.
+    if (s_kind == SessionKind::Survival && s_survivalActive && !s_autoStart) endSurvival(false);
+    s_kind = SessionKind::None;
+}
+
+// ---------------------------------------------------------------------------
+// Survie
+
+bool survivalActive() { return s_survivalActive; }
+int survivalStage() { return s_survivalStage; }
+int survivalLives() { return s_survivalLives; }
+bool survivalGameOverPending() { return s_survivalGameOver; }
+
+bool consumeSurvivalGameOver(int& stagesCleared, bool& newRecord) {
+    if (!s_survivalGameOver) return false;
+    s_survivalGameOver = false;
+    stagesCleared = s_survivalLastCleared;
+    newRecord = s_survivalNewRecord;
+    return true;
+}
+
+int survivalBest() { return savedInt("survival-best", 0, 0, 1 << 30); }
+
+// ---------------------------------------------------------------------------
+// Défi du jour
+
+int todayKey() {
+    std::time_t now = std::time(nullptr);
+    std::tm* local = std::localtime(&now);
+    if (!local) return 20260101;
+    return (local->tm_year + 1900) * 10000 + (local->tm_mon + 1) * 100 + local->tm_mday;
+}
+
+WaveConfig dailyConfig(int dateKey) {
+    WaveConfig cfg = baseConfig();
+    uint32_t const h = mix(static_cast<uint32_t>(dateKey) * 2654435761u + 0x9e3779b9u);
+    cfg.seed = h % 999999999u + 1u;
+    // Jours consécutifs : le mode tourne, la difficulté alterne.
+    std::tm t{};
+    t.tm_year = dateKey / 10000 - 1900;
+    t.tm_mon = (dateKey / 100) % 100 - 1;
+    t.tm_mday = dateKey % 100;
+    t.tm_hour = 12;
+    std::time_t const tt = std::mktime(&t);
+    long const day = tt > 0 ? static_cast<long>(tt / 86400) : dateKey;
+    cfg.mode = static_cast<WaveMode>(day % WAVE_MODE_COUNT);
+    cfg.difficulty = (day / WAVE_MODE_COUNT) % 2 == 0 ? 1 : 2;
+    cfg.length = LENGTH_VALUES[1];
+    cfg.speed = 1;
+    cfg.speedChanges = cfg.difficulty == 2;
+    cfg.musicSync = true;
+    cfg.songID = -1;
+    cfg.mini = false;
+    return cfg;
+}
+
+int dailyBestPercent(int dateKey) {
+    return savedInt(fmt::format("daily-{}-best", dateKey), 0, 0, 100);
+}
+
+bool dailyCompleted(int dateKey) {
+    return savedInt(fmt::format("daily-{}-done", dateKey), 0, 0, 1) != 0;
+}
+
+// ---------------------------------------------------------------------------
+// Statistiques
 
 int completedCount(int mode) {
-    return savedInt(fmt::format("completed-{}", mode).c_str(), 0, 0, 1 << 30);
-}
-
-void onGeneratedLevelCompleted() {
-    if (s_currentCompleted) return; // une seule fois par niveau généré
-    s_currentCompleted = true;
-    auto key = fmt::format("completed-{}", s_currentMode);
-    setSavedInt(key.c_str(), completedCount(s_currentMode) + 1);
+    return savedInt(fmt::format("completed-{}", mode), 0, 0, 1 << 30);
 }
 
 } // namespace wave

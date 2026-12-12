@@ -7,7 +7,8 @@
 #include "Generator.hpp"
 
 // État partagé entre le menu (WaveMenuLayer) et les hooks (main.cpp) :
-// options persistées, niveau généré en cours, lancement d'un challenge.
+// options persistées, proposition affichée dans le menu, contexte de la
+// partie en cours (normale, défi du jour, survie, catalogue).
 namespace wave {
 
 // Options de longueur proposées dans le menu (en colonnes de 1 bloc).
@@ -20,36 +21,94 @@ constexpr char const* SPEED_NAMES[SPEED_COUNT] = {"0.5x", "1x", "2x", "3x", "4x"
 
 constexpr int DIFFICULTY_COUNT = 4;
 
-// Valeurs sauvegardées (Mod::getSavedValue), bornées.
-int savedInt(char const* key, int def, int min, int max);
-void setSavedInt(char const* key, int value);
+// Chansons officielles (m_audioTrack 0..20), mêmes noms que Songs.cpp.
+constexpr int SONG_COUNT = 21;
+constexpr char const* SONG_NAMES[SONG_COUNT] = {
+    "Stereo Madness", "Back On Track", "Polargeist", "Dry Out", "Base After Base",
+    "Can't Let Go", "Jumper", "Time Machine", "Cycles", "xStep", "Clutterfunk",
+    "Theory of Everything", "Electroman Adventures", "Clubstep", "Electrodynamix",
+    "Hexagon Force", "Blast Processing", "Theory of Everything 2", "Geometrical Dominator",
+    "Deadlocked", "Fingerdash",
+};
 
-int selectedMode();       // 0..WAVE_MODE_COUNT-1
-int selectedDifficulty(); // 0..3
-int selectedLengthIndex();// 0..LENGTH_COUNT-1
-int selectedSpeed();      // 0..4
+constexpr int SURVIVAL_LIVES = 5;
+
+enum class SessionKind { None, Normal, Daily, Survival, Catalogue };
+
+// ---- Options persistées (Mod::getSavedValue), bornées.
+int savedInt(std::string const& key, int def, int min, int max);
+void setSavedInt(std::string const& key, int value);
+
+int selectedMode();        // 0..WAVE_MODE_COUNT-1
+int selectedDifficulty();  // 0..3
+int selectedLengthIndex(); // 0..LENGTH_COUNT-1
+int selectedSpeed();       // 0..4
 bool selectedMini();
 bool selectedSpeedChanges();
+bool selectedMusicSync();
+int selectedSong();        // -1 = aléatoire, sinon 0..20
 std::string selectedSeedText(); // vide = aléatoire
+void setSelectedSeedText(std::string const& text);
 
 // Les polices de GD n'ont pas toutes les lettres accentuées : on les retire
 // pour l'affichage dans des CCLabelBMFont.
 std::string displayText(std::string const& utf8);
+std::string formatDuration(int seconds); // "1:05"
 
-// Lance un nouveau challenge avec les options du menu. Si useTypedSeed est
-// vrai et qu'une seed est saisie, elle est utilisée ; sinon seed aléatoire.
-void playNewChallenge(bool useTypedSeed);
+// ---- Proposition du menu : seed + options + niveau généré (affiché dans l'aperçu).
+struct Proposal {
+    WaveConfig config;
+    WaveLevel level;
+    bool valid = false;
+};
+Proposal const& proposal();
+// Régénère avec les options du menu. Seed : celle saisie si valide, sinon
+// la seed aléatoire courante (gardée tant qu'on ne relance pas le dé).
+void refreshProposal();
+// Nouveau tirage de seed aléatoire, puis régénération.
+void rerollProposal();
+uint32_t parseSeed(std::string const& text); // 0 = invalide / vide
 
-// Demande au menu de relancer un challenge dès qu'il s'affiche
-// (boutons « Nouveau » / « Suivant »).
+// ---- Lancements. Chacun ignore l'appel si un lancement est déjà en cours.
+void playProposal();             // partie normale, exactement la proposition
+void playNextNormal();           // « Nouveau » / « Suivant » : nouvelle seed, mêmes options
+void startDaily();
+void startSurvival();
+void playSurvivalStage();        // étape courante de la survie
+void playCatalogue();
+void clearLaunchGuard();         // appelé quand un menu s'affiche
+
+// ---- Contexte de la partie en cours.
+SessionKind currentKind();
+bool isGenerated(GJGameLevel* level);
+uint32_t currentSeed();
+void saveCurrentToMyLevels();
+void copySeedToClipboard(uint32_t seed);
+
+// Retour au menu du mod demandé par « Nouveau » / « Suivant » / étape suivante.
 void requestAutoStart();
 bool consumeAutoStart();
 
-bool isGenerated(GJGameLevel* level);
-void saveCurrentToMyLevels();
+// ---- Événements de jeu (hooks).
+void onAttemptDeath(int percent, bool practice); // une fois par tentative
+void onLevelCompleted(bool practice);
+void onLeftGeneratedLevel();     // le joueur revient au menu du mod
 
-// Compteur de challenges terminés, par mode.
+// ---- Survie.
+bool survivalActive();
+int survivalStage();             // étape en cours (1..)
+int survivalLives();
+bool survivalGameOverPending();  // la partie vient de se terminer (vies à 0)
+bool consumeSurvivalGameOver(int& stagesCleared, bool& newRecord);
+int survivalBest();
+
+// ---- Défi du jour.
+int todayKey();                  // AAAAMMJJ, date locale
+WaveConfig dailyConfig(int dateKey);
+int dailyBestPercent(int dateKey);
+bool dailyCompleted(int dateKey);
+
+// ---- Statistiques.
 int completedCount(int mode);
-void onGeneratedLevelCompleted();
 
 } // namespace wave
