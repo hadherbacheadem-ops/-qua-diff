@@ -2,10 +2,19 @@
 
 Génère des wave challenges aléatoires à l'infini.
 
-- Bouton **Wave** en bas du menu principal : ouvre le menu du mod.
-- Modes : **Classique**, **Spam**, **Unorthodox**, **Mixte**.
-- Réglages dans le menu : difficulté, longueur, vitesse, mini wave, vitesse variable, seed.
-- Menu pause d'un challenge : **Nouveau** (un autre niveau tout de suite) et **Sauver** (copie dans tes niveaux créés).
-- Écran de fin : **Suivant**. Le menu compte les challenges terminés par mode.
+## Menu
+Bouton **Wave** en bas du menu principal.
 
-Avec une seed fixe et les mêmes réglages, on obtient exactement le même niveau, sur toutes les plateformes.
+- **Mode** : Classique, Spam, Unorthodox, Mixte, Dual.
+- **Difficulté**, **longueur**, **vitesse**, **mini wave**, **vitesse variable**, **synchro musique**, **chanson**.
+- **Aperçu** du niveau avant de jouer : couloir, trajectoire, portails, chanson, durée.
+- **Seed** : vide = hasard ; « Hasard » tire une nouvelle seed, « Copier » la met dans le presse-papier.
+- **Défi du jour** : le même niveau pour tout le monde aujourd'hui, avec ton record.
+- **Survie** : des étapes de plus en plus dures, 5 vies pour toute la partie. Le mode entraînement ne compte pas.
+- **Debug** : niveau catalogue des objets utilisés, pour vérifier le rendu.
+
+## En jeu
+- Menu pause : **Nouveau**, **Sauver** (copie dans tes niveaux créés), **Copier seed**.
+- Écran de fin : **Suivant** ; en survie, l'étape suivante se lance toute seule.
+
+Avec une seed et les mêmes réglages, on obtient exactement le même niveau, sur toutes les plateformes.

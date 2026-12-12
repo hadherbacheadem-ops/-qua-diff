@@ -8,9 +8,9 @@
 	},
 	"id": "adem.random-wave-challenges",
 	"name": "Random Wave Challenges",
-	"version": "v0.2.0",
+	"version": "v0.3.0",
 	"developer": "Adem",
-	"description": "Génère des wave challenges aléatoires à l'infini : classique, spam, unorthodox, mixte.",
+	"description": "Wave challenges aléatoires à l'infini : 5 modes, aperçu, défi du jour, survie.",
 	"settings": {
 		"height": {
 			"type": "int",

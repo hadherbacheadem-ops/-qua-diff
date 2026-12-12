@@ -408,9 +408,13 @@ int survivalBest() { return savedInt("survival-best", 0, 0, 1 << 30); }
 
 int todayKey() {
     std::time_t now = std::time(nullptr);
-    std::tm* local = std::localtime(&now);
-    if (!local) return 20260101;
-    return (local->tm_year + 1900) * 10000 + (local->tm_mon + 1) * 100 + local->tm_mday;
+    std::tm local{};
+#ifdef _WIN32
+    if (localtime_s(&local, &now) != 0) return 20260101;
+#else
+    if (!localtime_r(&now, &local)) return 20260101;
+#endif
+    return (local.tm_year + 1900) * 10000 + (local.tm_mon + 1) * 100 + local.tm_mday;
 }
 
 WaveConfig dailyConfig(int dateKey) {

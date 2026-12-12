@@ -75,6 +75,11 @@ struct Column {
     bool beat = false;           // un temps de la musique tombe dans cette colonne
     bool downbeat = false;       // premier temps de la mesure
     int intensity = 0;           // 0..100, courbe de difficulté (pour le rendu : pulsations, flashs)
+    // --- Ajouts v0.3 (agent GAMEPLAY) ---
+    bool gravityFlipped = false; // état de gravité dans cette colonne (après un éventuel portail posé ici)
+    int dualPortalX = 0;         // si dualPortal != 0 : x absolu (unités GD) du centre du portail ;
+                                 // y = mirrorAxis2 / 2 lignes (= mirrorAxis2 * 15 unités)
+    int pattern = -1;            // motif (Pattern de Patterns.hpp) qui a produit la colonne, -1 = entrée/sortie
 };
 
 struct Plan {
@@ -89,6 +94,13 @@ struct Plan {
     int mirrorAxis2 = 0;
     int dualStart = 0;
     int dualEnd = 0;
+    // --- Ajouts v0.3 (agent GAMEPLAY) ---
+    // Mur central du Dual : présent (épaisseur 2*(axe - C) >= 2 lignes) sur les
+    // frontières [dualWallStart, dualWallEnd]. Hors de cet intervalle mais dans
+    // [dualStart, dualEnd], C peut valoir l'axe : pas de mur (ouverture/fermeture).
+    int dualWallStart = 0;
+    int dualWallEnd = 0;
+    int firstBeatMs = 0;          // instant du premier temps (synchro)
 };
 
 // Gameplay (Generator.cpp) : trajectoire + surfaces + validation.
