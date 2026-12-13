@@ -189,6 +189,13 @@ void launch(WaveConfig const& cfg, WaveLevel const& result, SessionKind kind, st
     s_savedCopy = nullptr;
     s_editorLevel = nullptr;
 
+    // Comme EditLevelLayer::onPlay (bindings inline/EditLevelLayer.cpp:55) :
+    // m_sceneEnum = 3 dit à GD qu'on vient de la page d'un niveau éditeur. En
+    // quittant (PlayLayer::onQuit, EndLevelLayer::onMenu), GD revient à la
+    // « dernière scène » (GameManager::returnToLastScene) d'après ce champ :
+    // sans lui, il valait celui du menu principal et GD y retournait au lieu
+    // d'appeler EditLevelLayer::scene (notre hook → menu du mod / étape suivante).
+    GameManager::sharedState()->m_sceneEnum = 3;
     CCDirector::get()->replaceScene(CCTransitionFade::create(0.5f, PlayLayer::scene(level, false)));
 
     if (result.usedFallback) {
