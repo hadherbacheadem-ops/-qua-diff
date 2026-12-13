@@ -47,6 +47,9 @@ struct Info {
     std::vector<int> turnCol;
     std::vector<long long> colStartUs;
     int relax = 0;
+    std::vector<int> k;       // pente de la wave par colonne (1 normale, 2 mini)
+    std::vector<int> sizePortal; // 0, 1 (vers mini), 2 (vers normale) par colonne
+    std::vector<int> slide;   // 0 diagonale, 1 glissade au sol, 2 au plafond
 };
 Info g_last;
 Info const& last() { return g_last; }
@@ -57,6 +60,9 @@ namespace wavegen {
 namespace {
 
 constexpr int MAX_ATTEMPTS = 20;
+// Hauteur max du couloir (max(C) - min(F)), en lignes : la zone visible en
+// wave fait ~10,7 lignes, au-delà le gameplay sort de l'écran.
+constexpr int MAX_HEIGHT = 10;
 
 // ---------------------------------------------------------------------------
 // Temps
@@ -96,7 +102,23 @@ int lerpSkill(int const (&tab)[4], int S) {
     return num >= 0 ? (num + 50) / 100 : -((-num + 50) / 100);
 }
 
+// Gap imposé (cfg.gap = 2..8) : la clé de difficulté vaut GAP_KEY + gap au
+// lieu du skill 0..300. Le timing est alors interpolé linéairement sur le gap :
+// gap 8 -> 4,5 actions/s, 350 ms ; gap 2 -> 10,5 actions/s, 160 ms (rafales
+// jusqu'à 11/s). Petit gap = virages plus rapprochés autorisés.
+constexpr int GAP_KEY = 1000;
+bool isGapKey(int key) { return key >= GAP_KEY; }
+int gapOfKey(int key) { return std::clamp(key - GAP_KEY, 2, 8); }
+// Skill équivalent (0..300) d'un gap, pour les seuils qui n'ont pas d'autre réglage.
+int skillOfKey(int key) { return isGapKey(key) ? 50 * (8 - gapOfKey(key)) : key; }
+int lerpGap(int at8, int at2, int key) {
+    int const num = 8 - gapOfKey(key); // 0..6
+    int const v = at8 * (6 - num) + at2 * num;
+    return (v + 3) / 6;
+}
+
 Timing timingAt(int S) {
+    if (isGapKey(S)) return {lerpGap(45, 105, S), lerpGap(350, 160, S), lerpGap(45, 110, S), lerpGap(10000, 18000, S)};
     int const f10[4] = {TIMINGS[0].f10, TIMINGS[1].f10, TIMINGS[2].f10, TIMINGS[3].f10};
     int const tr[4] = {TIMINGS[0].trMs, TIMINGS[1].trMs, TIMINGS[2].trMs, TIMINGS[3].trMs};
     int const sp[4] = {TIMINGS[0].spamF10, TIMINGS[1].spamF10, TIMINGS[2].spamF10, TIMINGS[3].spamF10};
@@ -118,6 +140,7 @@ struct ModeParams {
 };
 
 ModeParams paramsFor(WaveMode mode, int S) {
+    if (isGapKey(S)) return {gapOfKey(S)};
     static constexpr int CLASSIC[4] = {5, 4, 3, 2};
     static constexpr int SPAM[4] = {3, 3, 2, 2};
     static constexpr int UNORTHODOX[4] = {4, 3, 3, 2};
@@ -252,10 +275,13 @@ private:
     }
 
     void setTargets(WaveMode mode) {
-        int gap = paramsFor(mode, m_diff).gap + (m_intensity < 40 && mode != WaveMode::Dual ? 1 : 0);
+        bool const fixedGap = isGapKey(m_diff);
+        // Gap imposé : pas d'élargissement d'intro, hauteur visée = gap.
+        int gap = paramsFor(mode, m_diff).gap + (!fixedGap && m_intensity < 40 && mode != WaveMode::Dual ? 1 : 0);
         if (mode == WaveMode::Unorthodox) {
             m_tLow = m_rng.range(1, std::max(1, gap - 1));
-            m_tHigh = std::max(1, gap + m_rng.range(-1, 1) - m_tLow);
+            // Largeur variable ; avec un gap imposé, jamais plus étroit que lui.
+            m_tHigh = std::max(1, gap + (fixedGap ? m_rng.range(0, 1) : m_rng.range(-1, 1)) - m_tLow);
         } else {
             m_tLow = gap / 2;
             m_tHigh = gap - m_tLow;
@@ -265,7 +291,10 @@ private:
     }
 
     void setBounds(WaveMode mode) {
-        int gap = paramsFor(mode, m_diff).gap;
+        // Bande de la wave : la hauteur étant plafonnée (écran), un grand gap
+        // n'en mange pas plus que H - 4 lignes ; la bande garde >= 4 lignes et
+        // le couloir est un peu pincé (soft) aux extrémités.
+        int gap = std::min(paramsFor(mode, m_diff).gap, std::max(2, m_H - 4));
         if (mode == WaveMode::Unorthodox) {
             m_lo = 1;
             m_hi = m_H - 1;
@@ -308,9 +337,17 @@ private:
                 dir = -dir;
                 L = std::min(L, room(dir));
             } else {
-                return false;
+                // Sinon : diagonale jusqu'au bord de la bande, puis glissade
+                // sur la surface atteinte pour le reste de la durée (même
+                // input). Hauteur plafonnée : on réduit l'amplitude au lieu
+                // d'agrandir le couloir.
+                return emitDiagThenSlide(dir, std::max(L, lmin));
             }
         } else {
+            // Segment bien plus long que la bande (hauteur plafonnée) : on
+            // garde sa durée avec une glissade au bout plutôt que de le couper
+            // (sinon les virages se resserrent quand la bande rétrécit).
+            if (L >= 2 * room(dir) + 2 && emitDiagThenSlide(dir, L)) return true;
             L = std::min(L, room(dir));
         }
         if (L <= 0) return false;
@@ -322,6 +359,35 @@ private:
         m_lastDir = dir;
         m_lastKind = Slide::None;
         m_travel += L * m_k;
+        return true;
+    }
+
+    // Segment de durée L (colonnes) qui ne tient pas en diagonale dans la
+    // bande : r colonnes de diagonale jusqu'au bord, puis glissade (sol si on
+    // descend, plafond si on monte). L'input ne change pas pendant le segment.
+    bool emitDiagThenSlide(int dir, int L) {
+        int const r = room(dir);
+        if (r < 1 || r >= L) return false;
+        Slide const kind = dir > 0 ? Slide::Ceiling : Slide::Floor;
+        int const yEnd = m_y + dir * r * m_k;
+        // Place pour la glissade et pour en repartir (au moins une colonne).
+        if (!slideRoomOk(kind, yEnd, 1, m_k)) return false;
+        // Deux glissades opposées : au moins 2 lignes de diagonale entre elles.
+        if (m_lastSlide != kind && m_travel + r * m_k < 2) return false;
+        for (int i = 0; i < r; ++i) {
+            Column c;
+            c.dy = dir * m_k;
+            push(c);
+        }
+        for (int i = r; i < L; ++i) {
+            Column c;
+            c.slide = kind;
+            push(c);
+        }
+        m_lastDir = dir;
+        m_lastKind = kind;
+        m_lastSlide = kind;
+        m_travel = 0;
         return true;
     }
 
@@ -357,9 +423,11 @@ private:
         if (m_portalsAllowed) {
             if (L >= 3 && m_rng.chance(40)) {
                 int kNew = 3 - m_k;
-                // Il faut encore pouvoir sortir de la glissade avec la nouvelle pente.
-                if (slideRoomOk(kind, m_y, lmin, kNew)) {
-                    portalAt = L / 2;
+                // Il faut encore pouvoir sortir de la glissade avec la nouvelle
+                // pente, et glisser encore >= 2 colonnes après le portail (pas de
+                // virage juste dessus).
+                if (L >= 4 && slideRoomOk(kind, m_y, lmin, kNew)) {
+                    portalAt = std::max(1, std::min(L / 2, L - 3));
                     portalType = 1;
                 }
             } else if (L >= 2 * lmin && m_rng.chance(35)) {
@@ -383,6 +451,33 @@ private:
             push(c);
             // L'angle change pour la suite ; sans effet pendant la glissade.
             if (sizeChange) m_k = 3 - m_k;
+        }
+        m_lastKind = kind;
+        m_lastSlide = kind;
+        m_travel = 0;
+        return true;
+    }
+
+    // Portail de taille (cfg.sizeChanges) : courte glissade droite insérée
+    // entre deux motifs, dans le prolongement du segment en cours (sol si la
+    // wave descend, plafond si elle monte : pas de changement d'input). Le
+    // portail est sur la 2e colonne : une colonne pour se poser avant, deux
+    // pour finir de glisser après, donc jamais de virage sur le portail. La
+    // suite repart avec la nouvelle pente ; il faut au moins une colonne de
+    // place pour elle. Renvoie false (rien n'est émis) si c'est impossible ici.
+    bool emitSizeSlide() {
+        Slide const kind =
+            (m_lastKind == Slide::Floor || (m_lastKind == Slide::None && m_lastDir < 0)) ? Slide::Floor : Slide::Ceiling;
+        int const kNew = 3 - m_k;
+        if (!slideRoomOk(kind, m_y, 1, kNew) || !slideRoomOk(kind, m_y, 1, m_k)) return false;
+        if (m_lastKind != kind && m_lastSlide != kind && m_travel < 2) return false;
+        constexpr int SIZE_SLIDE_LEN = 4;
+        for (int i = 0; i < SIZE_SLIDE_LEN; ++i) {
+            Column c;
+            c.slide = kind;
+            if (i == 1) c.sizePortal = m_k == 1 ? 1 : 2;
+            push(c);
+            if (i == 1) m_k = kNew;
         }
         m_lastKind = kind;
         m_lastSlide = kind;
@@ -454,7 +549,9 @@ bool PathBuilder::runPattern(PatternInstance const& inst, int stopCol) {
 
 bool PathBuilder::build() {
     // m_diff = skill continu 0..300 (paliers : difficulté × 100).
-    m_diff = m_cfg.skill >= 0 ? std::clamp(m_cfg.skill, 0, 300) : std::clamp(m_cfg.difficulty, 0, 3) * 100;
+    // Gap imposé (2..8) : clé GAP_KEY + gap, difficulty et skill ignorés.
+    m_diff = m_cfg.gap > 0 ? GAP_KEY + std::clamp(m_cfg.gap, 2, 8)
+             : m_cfg.skill >= 0 ? std::clamp(m_cfg.skill, 0, 300) : std::clamp(m_cfg.difficulty, 0, 3) * 100;
     WaveMode const mode = m_cfg.mode;
     bool const mixed = mode == WaveMode::Mixed;
     bool const dual = mode == WaveMode::Dual;
@@ -489,7 +586,7 @@ bool PathBuilder::build() {
     if (m_cfg.speedChanges) {
         for (int s = 0; s < 5; ++s) lmaxReg = std::max(lmaxReg, lminRegular(m_diff, s));
     }
-    bool const mayChangeSize = mode == WaveMode::Unorthodox || mixed;
+    bool const mayChangeSize = mode == WaveMode::Unorthodox || mixed || m_cfg.sizeChanges;
     int const kMax = mayChangeSize ? 2 : m_k;
     int maxGap = 0;
     for (int m = 0; m < 3; ++m) maxGap = std::max(maxGap, paramsFor(static_cast<WaveMode>(m), m_diff).gap + 1);
@@ -522,7 +619,10 @@ bool PathBuilder::build() {
         m_plan.dual = true;
         m_plan.mirrorAxis2 = 2 * y0;
     } else {
-        m_H = std::max({m_cfg.height, maxGap + 2 * kMax + 1, maxGap + lmaxReg * kMax + 2});
+        // Relevée si besoin, mais jamais au-dessus de MAX_HEIGHT (zone visible
+        // de la wave : ~10,7 lignes). Un segment minimal trop long pour la
+        // bande devient diagonale + glissade (emitDiagThenSlide).
+        m_H = std::min(MAX_HEIGHT, std::max({m_cfg.height, maxGap + 2 * kMax + 1, maxGap + lmaxReg * kMax + 2}));
         m_plan.height = m_H;
     }
     setBounds(m_cur);
@@ -534,7 +634,7 @@ bool PathBuilder::build() {
 
     // Zone d'entrée : glissade sur le sol du jeu.
     m_tLow = 0;
-    m_tHigh = paramsFor(m_cur, m_diff).gap + 1;
+    m_tHigh = paramsFor(m_cur, m_diff).gap + (isGapKey(m_diff) ? 0 : 1);
     for (int j = 0; j < LEAD_IN; ++j) {
         Column c;
         c.slide = Slide::Floor;
@@ -578,6 +678,10 @@ bool PathBuilder::build() {
                 if (s >= m_speed) ++s;
                 m_speed = s;
                 m_pendingSpeedPortal = true;
+            }
+            if (m_cfg.sizeChanges && progress > 0 && m_rng.chance(15)) {
+                setTargets(m_cur);
+                emitSizeSlide();
             }
             if (inst.marquant || prev == static_cast<int>(Pattern::Breath)) m_pendingSection = true;
             m_pattern = static_cast<int>(inst.type);
@@ -689,6 +793,10 @@ bool PathBuilder::buildDual(int length) {
                 m_pendingSpeedPortal = true;
             }
         }
+        if (m_cfg.sizeChanges && progress > 0 && m_rng.chance(15)) {
+            setTargets(WaveMode::Dual);
+            emitSizeSlide();
+        }
         if (inst.marquant || prev == static_cast<int>(Pattern::Breath)) m_pendingSection = true;
         m_pattern = static_cast<int>(inst.type);
         setTargets(WaveMode::Dual);
@@ -785,9 +893,9 @@ bool PathBuilder::buildRhythm(int length) {
         {900, 600, 300, 100}, // aigus
     };
     float const thresh[3] = {
-        static_cast<float>(lerpSkill(THRESH_MILLI[0], m_diff)) / 1000.f,
-        static_cast<float>(lerpSkill(THRESH_MILLI[1], m_diff)) / 1000.f,
-        static_cast<float>(lerpSkill(THRESH_MILLI[2], m_diff)) / 1000.f,
+        static_cast<float>(lerpSkill(THRESH_MILLI[0], skillOfKey(m_diff))) / 1000.f,
+        static_cast<float>(lerpSkill(THRESH_MILLI[1], skillOfKey(m_diff))) / 1000.f,
+        static_cast<float>(lerpSkill(THRESH_MILLI[2], skillOfKey(m_diff))) / 1000.f,
     };
     struct Cand {
         int64_t t;
@@ -906,7 +1014,8 @@ bool PathBuilder::buildRhythm(int length) {
         m_intensity = static_cast<int>(e * 100 + 0.5f);
         // Énergie haute : couloir plus serré ; basse : plus large. Dernier
         // niveau d'assouplissement : une ligne de plus partout.
-        int gap = baseGap + (e < 0.35f ? 1 : 0) - (e > 0.8f ? 1 : 0);
+        // Gap imposé : pas de modulation par l'énergie.
+        int gap = isGapKey(m_diff) ? baseGap : baseGap + (e < 0.35f ? 1 : 0) - (e > 0.8f ? 1 : 0);
         gap = std::max(2, gap) + (relax >= 3 ? 1 : 0);
         m_tLow = gap / 2;
         m_tHigh = gap - m_tLow;
@@ -919,7 +1028,12 @@ bool PathBuilder::buildRhythm(int length) {
     int segStart = startCol;
     int64_t segStartUs = m_timeUs;
     bool segSpam = false;
-    auto emitOne = [&]() {
+    // Portails de taille (cfg.sizeChanges) : posés dans une glissade déjà
+    // commencée (>= 1 colonne), avec >= 2 colonnes de glissade avant le
+    // virage suivant ; au plus un par segment.
+    int slideRun = 0;
+    bool sizeDone = false;
+    auto emitOne = [&](bool portalOk) {
         updateState();
         m_pattern = segSpam ? static_cast<int>(Pattern::SpamBurst) : static_cast<int>(Pattern::Zigzag);
         Column c;
@@ -935,7 +1049,15 @@ bool PathBuilder::buildRhythm(int length) {
         // (aucun changement d'input).
         if (sliding == Slide::None) sliding = dir < 0 ? Slide::Floor : Slide::Ceiling;
         c.slide = sliding;
+        bool sizeChange = false;
+        if (portalOk && slideRun >= 1 && !sizeDone && slideRoomOk(sliding, m_y, 1, 3 - m_k) && m_rng.chance(35)) {
+            c.sizePortal = m_k == 1 ? 1 : 2;
+            sizeChange = true;
+            sizeDone = true;
+        }
         push(c);
+        ++slideRun;
+        if (sizeChange) m_k = 3 - m_k;
         if (m_lastKind != sliding) m_travel = 0;
         m_lastKind = sliding;
         m_lastSlide = sliding;
@@ -958,7 +1080,8 @@ bool PathBuilder::buildRhythm(int length) {
             bool const longEnough = m_timeUs - segStartUs >= needUs || segStart == startCol;
             if (m_timeUs + half >= T && longEnough) break;
             if (cols() >= stopCol && longEnough) break;
-            emitOne();
+            bool const portalOk = m_cfg.sizeChanges && segStart != startCol && T - m_timeUs >= 3 * COL_US[m_speed];
+            emitOne(portalOk);
         }
         if (last || cols() >= stopCol) break;
         // Virage.
@@ -966,6 +1089,8 @@ bool PathBuilder::buildRhythm(int length) {
         else if (sliding == Slide::Ceiling) dir = -1;
         else dir = -dir;
         sliding = Slide::None;
+        slideRun = 0;
+        sizeDone = false;
         segStart = cols();
         segStartUs = m_timeUs;
         segSpam = turns[i].run >= 0 && i + 1 < turns.size() && turns[i + 1].run == turns[i].run;
@@ -1179,7 +1304,9 @@ bool validateImpl(Plan const& plan) {
         if (plan.cols[q].slide != Slide::Floor || 2 * y[q] >= A2) return false;
         for (int j = p; j <= q; ++j) {
             auto const& c = plan.cols[j];
-            if (c.sizePortal || c.gravityPortal) return false;
+            // Portails de taille admis (en glissade, vérifié plus haut) : les
+            // deux waves, en miroir, touchent chacune leur portail (placePortal).
+            if (c.gravityPortal) return false;
             if (j != p && j != q && c.dualPortal) return false;
         }
     }
@@ -1278,6 +1405,9 @@ bool tryGenerate(WaveConfig const& cfg, uint32_t attemptSeed, int rhythmRelax, W
             bool up = c.dy > 0 || (c.dy == 0 && c.slide == Slide::Ceiling);
             d.input.push_back((up != c.gravityFlipped) ? 1 : 0);
             d.spam.push_back(c.pattern == 7 ? 1 : 0);
+            d.k.push_back(c.k);
+            d.sizePortal.push_back(c.sizePortal);
+            d.slide.push_back(static_cast<int>(c.slide));
         }
         d.bpm = plan.bpm;
         d.dual = plan.dual;

@@ -2,20 +2,27 @@
 
 #include <Geode/Geode.hpp>
 
-#include <array>
-
 #include "AudioDecoder.hpp"
 #include "PreviewNode.hpp"
 #include "WaveSession.hpp"
 
 // Menu plein écran du mod.
-//   Colonne gauche : mode, difficulté, longueur, vitesse, options, calage
-//   audio, chanson, musique custom (ID Newgrounds / bibliothèque), seed.
+//   Colonne gauche : mode, gap (- / + et aperçu), longueur, vitesse, options
+//   on/off, chanson (flèches ou liste des musiques installées), musique
+//   custom (ID Newgrounds / bibliothèque), seed.
 //   Colonne droite : aperçu du niveau proposé, infos, défi du jour, survie, Jouer.
+//   Barre du haut : retour, Debug, Options (popup : thème, flashs, synchro,
+//   calage audio, langue, codes de partage, stats, réglages du mod).
 class WaveMenuLayer : public cocos2d::CCLayer {
 public:
     static WaveMenuLayer* create();
     static cocos2d::CCScene* scene();
+
+    // Appelés par les popups (MenuPopups.cpp).
+    void optionsChanged();                    // une option a changé : régénère
+    void officialSongChosen(int song);        // -1 = hasard, 0..20
+    void customSongChosen(int id);            // musique custom déjà téléchargée
+    void rebuild();                           // langue changée : recrée le menu
 
 protected:
     bool init() override;
@@ -32,20 +39,21 @@ protected:
     void onCopySeed(cocos2d::CCObject*);
     void onPrevMode(cocos2d::CCObject*);
     void onNextMode(cocos2d::CCObject*);
-    void onDifficulty(cocos2d::CCObject* sender);
+    void onGapDown(cocos2d::CCObject*);
+    void onGapUp(cocos2d::CCObject*);
     void onPrevLength(cocos2d::CCObject*);
     void onNextLength(cocos2d::CCObject*);
     void onPrevSpeed(cocos2d::CCObject*);
     void onNextSpeed(cocos2d::CCObject*);
     void onPrevSong(cocos2d::CCObject*);
     void onNextSong(cocos2d::CCObject*);
+    void onSongList(cocos2d::CCObject*);
     void onToggleMini(cocos2d::CCObject*);
     void onToggleSpeedChanges(cocos2d::CCObject*);
+    void onToggleSizeChanges(cocos2d::CCObject*);
     void onToggleMusicSync(cocos2d::CCObject*);
-    void onSettings(cocos2d::CCObject*);
+    void onOptions(cocos2d::CCObject*);
     void onSeedTimer(float);
-    void onPrevOffset(cocos2d::CCObject*);
-    void onNextOffset(cocos2d::CCObject*);
     void onCustomTimer(float);
     void onDownloadSong(cocos2d::CCObject*);
     void onDownloadPoll(float);
@@ -64,6 +72,7 @@ protected:
     // Rythme, lance le chargement de l'analyse si elle manque.
     void regenerate();
     void refreshLabels();
+    void updateGapUI();
 
     cocos2d::CCNode* spriteOrText(char const* frame, char const* fallback, float scale);
     CCMenuItemSpriteExtra* makeArrow(bool right, float scale, cocos2d::SEL_MenuHandler callback);
@@ -75,6 +84,8 @@ protected:
     cocos2d::CCMenu* m_menu = nullptr;
     cocos2d::CCLabelBMFont* m_modeName = nullptr;
     cocos2d::CCLabelBMFont* m_modeDesc = nullptr;
+    cocos2d::CCLabelBMFont* m_gapLabel = nullptr;
+    GapPreviewNode* m_gapPreview = nullptr;
     cocos2d::CCLabelBMFont* m_lengthLabel = nullptr;
     cocos2d::CCLabelBMFont* m_speedLabel = nullptr;
     cocos2d::CCLabelBMFont* m_songLabel = nullptr;
@@ -82,10 +93,8 @@ protected:
     cocos2d::CCLabelBMFont* m_info2 = nullptr;
     cocos2d::CCLabelBMFont* m_dailyLabel = nullptr;
     cocos2d::CCLabelBMFont* m_survivalLabel = nullptr;
-    std::array<ButtonSprite*, wave::DIFFICULTY_COUNT> m_difficultyButtons{};
     geode::TextInput* m_seedInput = nullptr;
     geode::TextInput* m_customInput = nullptr;
-    cocos2d::CCLabelBMFont* m_offsetLabel = nullptr;
     CCMenuItemSpriteExtra* m_downloadBtn = nullptr;
 
     // Téléchargement de la musique custom.
@@ -106,5 +115,6 @@ protected:
     PreviewNode* m_preview = nullptr;
     bool m_mini = false;
     bool m_speedChanges = false;
+    bool m_sizeChanges = false;
     bool m_musicSync = true;
 };

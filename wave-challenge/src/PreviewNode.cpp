@@ -45,7 +45,7 @@ bool PreviewNode::init(CCSize const& size) {
     return true;
 }
 
-void PreviewNode::setPreview(WavePreview const& p) {
+void PreviewNode::setPreview(WavePreview const& p, std::vector<int> const& deaths) {
     m_draw->clear();
     auto const size = this->getContentSize();
     float const W = size.width;
@@ -109,6 +109,92 @@ void PreviewNode::setPreview(WavePreview const& p) {
         m_draw->drawDot(pt(column, static_cast<float>(p.y[column])), 1.8f, markerColor(type));
     }
 
+    // Carte des morts : un trait rouge par mort, en bas du cadre.
+    if (!deaths.empty()) {
+        ccColor4F const red = {1.f, 0.15f, 0.15f, 0.55f};
+        float const tick = std::max(3.f, Hpx * 0.08f);
+        for (int column : deaths) {
+            if (column < 0 || column > n) continue;
+            float const x = column * sx;
+            m_draw->drawSegment(CCPoint{x, 1.f}, CCPoint{x, 1.f + tick}, 0.6f, red);
+        }
+    }
+
     // Cadre.
     m_draw->drawRect(CCPoint{0.f, 0.f}, CCPoint{W, Hpx}, none, 1.f, col(p.accent, 0.8f));
+}
+
+// ---------------------------------------------------------------------------
+// Aperçu du gap
+
+GapPreviewNode* GapPreviewNode::create(CCSize const& size) {
+    auto ret = new GapPreviewNode();
+    if (ret->init(size)) {
+        ret->autorelease();
+        return ret;
+    }
+    delete ret;
+    return nullptr;
+}
+
+bool GapPreviewNode::init(CCSize const& size) {
+    if (!CCNode::init()) return false;
+    this->setContentSize(size);
+    this->setAnchorPoint({0.5f, 0.5f});
+    m_draw = CCDrawNode::create();
+    m_draw->disableDrawArea();
+    this->addChild(m_draw);
+    return true;
+}
+
+void GapPreviewNode::setGap(int gap) {
+    m_draw->clear();
+    auto const size = this->getContentSize();
+    float const W = size.width;
+    float const H = size.height;
+    gap = std::clamp(gap, 1, 12);
+
+    // Échelle : gap max (8) + 1 bloc de mur de chaque côté = 10 lignes.
+    float const rows = 10.f;
+    float const sy = H / rows;
+    float const floorY = (rows - static_cast<float>(gap)) / 2.f * sy;
+    float const ceilY = floorY + static_cast<float>(gap) * sy;
+
+    ccColor4F const bg = {20.f / 255.f, 20.f / 255.f, 60.f / 255.f, 1.f};
+    ccColor4F const wall = {40.f / 255.f, 10.f / 255.f, 90.f / 255.f, 1.f};
+    ccColor4F const neon = {0.f, 1.f, 1.f, 1.f};
+    ccColor4F const path = {1.f, 1.f, 1.f, 0.9f};
+    ccColor4F const none = {0.f, 0.f, 0.f, 0.f};
+
+    m_draw->drawRect(CCPoint{0.f, 0.f}, CCPoint{W, H}, bg, 0.f, none);
+    m_draw->drawRect(CCPoint{0.f, 0.f}, CCPoint{W, floorY}, wall, 0.f, none);
+    m_draw->drawRect(CCPoint{0.f, ceilY}, CCPoint{W, H}, wall, 0.f, none);
+    m_draw->drawSegment(CCPoint{0.f, floorY}, CCPoint{W, floorY}, 0.8f, neon);
+    m_draw->drawSegment(CCPoint{0.f, ceilY}, CCPoint{W, ceilY}, 0.8f, neon);
+
+    // Wave à 45° : chaque segment monte (ou descend) de toute la hauteur
+    // libre, donc sa longueur suit le gap.
+    float const margin = std::min(0.5f * sy, (ceilY - floorY) * 0.25f);
+    float const lo = floorY + margin;
+    float const hi = ceilY - margin;
+    float const amp = std::max(1.f, hi - lo);
+    float x = 0.f;
+    float y = lo;
+    bool up = true;
+    for (int i = 0; i < 200 && x < W; ++i) {
+        float nx = x + amp;
+        float ny = up ? hi : lo;
+        if (nx > W) { // dernier segment coupé au bord
+            float const t = (W - x) / amp;
+            ny = y + (ny - y) * t;
+            nx = W;
+        }
+        m_draw->drawSegment(CCPoint{x, y}, CCPoint{nx, ny}, 0.9f, path);
+        x = nx;
+        y = ny;
+        up = !up;
+    }
+    m_draw->drawDot(CCPoint{std::max(0.f, x - 1.f), y}, 2.f, neon);
+
+    m_draw->drawRect(CCPoint{0.f, 0.f}, CCPoint{W, H}, none, 1.f, ccColor4F{0.f, 1.f, 1.f, 0.6f});
 }

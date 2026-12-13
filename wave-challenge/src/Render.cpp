@@ -413,7 +413,8 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
         int const c0 = std::max(C[0], 3);
         auto const& song = officialSong(plan.songID);
         b.text(5 * 30, c0 * 30 * 3 / 4, std::string(modeAscii(cfg.mode)) + " - " +
-                   (cfg.skill >= 0 ? "Skill " + std::to_string(std::clamp(cfg.skill, 0, 300))
+                   (cfg.gap > 0 ? "Gap " + std::to_string(std::clamp(cfg.gap, 2, 8))
+                   : cfg.skill >= 0 ? "Skill " + std::to_string(std::clamp(cfg.skill, 0, 300))
                                    : std::string(difficultyAscii(cfg.difficulty))), 0.45);
         b.text(5 * 30, c0 * 30 / 2, "#" + std::to_string(cfg.seed), 0.35);
         std::string const songText = cfg.customSongID > 0

@@ -3,6 +3,7 @@
 #include <Geode/Geode.hpp>
 
 #include <string>
+#include <vector>
 
 #include "AudioDecoder.hpp"
 #include "DeathMap.hpp"
@@ -22,6 +23,14 @@ constexpr int SPEED_COUNT = 5;
 constexpr char const* SPEED_NAMES[SPEED_COUNT] = {"0.5x", "1x", "2x", "3x", "4x"};
 
 constexpr int DIFFICULTY_COUNT = 4;
+
+// Taille du gap (hauteur du couloir, en blocs) choisie dans le menu.
+constexpr int GAP_MIN = 2;
+constexpr int GAP_MAX = 8;
+constexpr int GAP_DEFAULT = 5;
+// Palier « équivalent » d'un gap (statistiques, succès, code de partage) :
+// 2 = Extrême, 3 = Difficile, 4-5 = Normal, 6-8 = Facile.
+int difficultyForGap(int gap);
 
 // Chansons officielles (m_audioTrack 0..20), mêmes noms que Songs.cpp.
 constexpr int SONG_COUNT = 21;
@@ -52,14 +61,15 @@ int savedInt(std::string const& key, int def, int min, int max);
 void setSavedInt(std::string const& key, int value);
 
 int selectedMode();        // 0..WAVE_MODE_COUNT-1
-int selectedDifficulty();  // 0..3 (palier effectif ; en Adaptatif : palier de la cote)
-int selectedDifficultyChoice(); // 0..3 palier, 4 = Adaptatif (UI_DIFFICULTY_ADAPTIVE)
+int selectedGap();         // GAP_MIN..GAP_MAX (défaut GAP_DEFAULT)
+int selectedDifficulty();  // palier équivalent au gap choisi (difficultyForGap)
 int selectedTheme();       // 0..WAVE_THEME_COUNT-1
 bool reduceFlashes();      // accessibilité : pas de flash (niveau et interface)
 int selectedLengthIndex(); // 0..LENGTH_COUNT-1
 int selectedSpeed();       // 0..4
 bool selectedMini();
 bool selectedSpeedChanges();
+bool selectedSizeChanges(); // portails de taille normale <-> mini
 bool selectedMusicSync();
 int selectedSong();        // -1 = aléatoire, sinon 0..20
 std::string selectedSeedText(); // vide = aléatoire
@@ -74,6 +84,14 @@ bool customSongDownloaded(int id);
 int activeCustomSong();
 std::string customSongName(int id);    // nom connu par GD, sinon "Musique <id>"
 
+// Musiques custom déjà téléchargées sur l'appareil (MusicDownloadManager).
+struct InstalledSong {
+    int id = 0;
+    std::string name;   // déjà passé par displayText
+    std::string artist; // idem, peut être vide
+};
+std::vector<InstalledSong> installedCustomSongs(); // triées par nom
+
 // Les polices de GD n'ont pas toutes les lettres accentuées : on les retire
 // pour l'affichage dans des CCLabelBMFont.
 std::string displayText(std::string const& utf8);
@@ -84,7 +102,7 @@ struct Proposal {
     WaveConfig config;
     WaveLevel level;
     bool valid = false;
-    bool adaptive = false; // généré avec la cote (difficulté Adaptatif)
+    bool adaptive = false; // toujours false depuis le sélecteur de gap (cote désactivée)
 };
 Proposal const& proposal();
 // Régénère avec les options du menu. Seed : celle saisie si valide, sinon

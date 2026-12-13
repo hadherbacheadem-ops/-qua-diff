@@ -124,12 +124,17 @@ void setRating(int value) {
 WaveConfig menuConfig(uint32_t seed) {
     WaveConfig cfg = baseConfig();
     cfg.mode = static_cast<WaveMode>(selectedMode());
-    cfg.difficulty = selectedDifficulty();
-    if (selectedDifficultyChoice() == UI_DIFFICULTY_ADAPTIVE) cfg.skill = currentRating();
+    // Le gap choisi impose la hauteur du couloir et la densité des virages ;
+    // difficulty ne sert plus qu'aux stats (le générateur l'ignore si gap > 0).
+    // La cote adaptative ne le remplace jamais (skill reste à -1).
+    cfg.gap = selectedGap();
+    cfg.difficulty = difficultyForGap(cfg.gap);
+    cfg.skill = -1;
     cfg.length = LENGTH_VALUES[selectedLengthIndex()];
     cfg.mini = selectedMini();
     cfg.speed = selectedSpeed();
     cfg.speedChanges = selectedSpeedChanges();
+    cfg.sizeChanges = selectedSizeChanges();
     cfg.musicSync = selectedMusicSync();
     cfg.songID = selectedSong();
     cfg.seed = seed;
@@ -210,9 +215,12 @@ WaveConfig survivalConfig(int stage) {
     uint32_t const h = mix(s_survivalRunSeed + static_cast<uint32_t>(stage) * 7919u);
     cfg.seed = h % 999999999u + 1u;
     cfg.length = 80 + std::min(40, (stage - 1) * 4);
-    cfg.difficulty = std::min(3, (stage - 1) / 3);
+    // Le couloir se resserre : gap 6, puis -1 toutes les 2 étapes, jusqu'à 3.
+    cfg.gap = std::max(3, 6 - (stage - 1) / 2);
+    cfg.difficulty = difficultyForGap(cfg.gap);
     cfg.speed = 1 + std::min(2, (stage - 1) / 4); // 1x, 2x, 3x
     cfg.speedChanges = stage >= 8;
+    cfg.sizeChanges = stage >= 6 && (h >> 12) % 2 == 0;
     cfg.musicSync = true;
     cfg.songID = -1;
     cfg.mini = stage >= 6 && (h >> 8) % 3 == 0;
@@ -253,19 +261,23 @@ void setSavedInt(std::string const& key, int value) {
     Mod::get()->setSavedValue<int64_t>(key, static_cast<int64_t>(value));
 }
 
-int selectedMode() { return savedInt("mode", 0, 0, WAVE_MODE_COUNT - 1); }
-int selectedDifficultyChoice() { return savedInt("difficulty", 1, 0, UI_DIFFICULTY_COUNT - 1); }
-int selectedDifficulty() {
-    int const choice = selectedDifficultyChoice();
-    if (choice == UI_DIFFICULTY_ADAPTIVE) return std::min(DIFFICULTY_COUNT - 1, currentRating() / 100);
-    return choice;
+int difficultyForGap(int gap) {
+    if (gap <= 2) return 3;
+    if (gap == 3) return 2;
+    if (gap <= 5) return 1;
+    return 0;
 }
+
+int selectedMode() { return savedInt("mode", 0, 0, WAVE_MODE_COUNT - 1); }
+int selectedGap() { return savedInt("gap", GAP_DEFAULT, GAP_MIN, GAP_MAX); }
+int selectedDifficulty() { return difficultyForGap(selectedGap()); }
 int selectedTheme() { return savedInt("theme", 0, 0, WAVE_THEME_COUNT - 1); }
 bool reduceFlashes() { return savedInt("reduce-flashes", 0, 0, 1) != 0; }
 int selectedLengthIndex() { return savedInt("length-index", 1, 0, LENGTH_COUNT - 1); }
 int selectedSpeed() { return savedInt("speed", 1, 0, SPEED_COUNT - 1); }
 bool selectedMini() { return savedInt("mini", 0, 0, 1) != 0; }
 bool selectedSpeedChanges() { return savedInt("speed-changes", 0, 0, 1) != 0; }
+bool selectedSizeChanges() { return savedInt("size-changes", 0, 0, 1) != 0; }
 bool selectedMusicSync() { return savedInt("music-sync", 1, 0, 1) != 0; }
 int selectedSong() { return savedInt("song", -1, -1, SONG_COUNT - 1); }
 
@@ -306,6 +318,47 @@ std::string customSongName(int id) {
         }
     }
     return fmt::format("{} {}", tr("Musique", "Song"), id);
+}
+
+std::vector<InstalledSong> installedCustomSongs() {
+    std::vector<InstalledSong> out;
+    auto mdm = MusicDownloadManager::sharedState();
+    if (!mdm) return out;
+    // getDownloadedSongs : SongInfoObject des musiques dont le fichier est
+    // présent (infos connues de GD). Tableau autoreleased, lu tout de suite.
+    if (auto songs = mdm->getDownloadedSongs()) {
+        for (auto obj : CCArrayExt<CCObject*>(songs)) {
+            auto info = typeinfo_cast<SongInfoObject*>(obj);
+            if (!info || info->m_songID <= 0) continue;
+            bool dup = false;
+            for (auto const& s : out) dup = dup || s.id == info->m_songID;
+            if (dup) continue;
+            InstalledSong song;
+            song.id = info->m_songID;
+            song.name = displayText(info->m_songName);
+            song.artist = displayText(info->m_artistName);
+            if (song.name.empty()) song.name = fmt::format("{} {}", tr("Musique", "Song"), song.id);
+            out.push_back(std::move(song));
+            if (out.size() >= 500) break; // borne : liste de l'interface
+        }
+    }
+    // La musique choisie dans le champ ID, si téléchargée mais absente de la liste.
+    int const selected = selectedCustomSong();
+    if (customSongDownloaded(selected)) {
+        bool found = false;
+        for (auto const& s : out) found = found || s.id == selected;
+        if (!found) out.push_back({selected, displayText(customSongName(selected)), ""});
+    }
+    auto lower = [](std::string v) {
+        for (auto& c : v) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        return v;
+    };
+    std::stable_sort(out.begin(), out.end(), [&](InstalledSong const& a, InstalledSong const& b) {
+        return lower(a.name) < lower(b.name);
+    });
+    return out;
 }
 
 std::string displayText(std::string const& in) {
@@ -387,7 +440,7 @@ void refreshProposal() {
             seed = s_randomSeed;
         }
         s_proposal.config = menuConfig(seed);
-        s_proposal.adaptive = selectedDifficultyChoice() == UI_DIFFICULTY_ADAPTIVE;
+        s_proposal.adaptive = false;
     }
     s_proposal.level = generateWaveLevel(s_proposal.config);
     s_proposal.valid = true;
@@ -554,7 +607,8 @@ bool applyShareCode(std::string const& text) {
     // Reflète le code dans les options du menu (au plus près) ; la proposition
     // reste exactement celle du code tant qu'aucune option ne change.
     setSavedInt("mode", static_cast<int>(cfg.mode));
-    if (cfg.skill < 0) setSavedInt("difficulty", cfg.difficulty);
+    if (cfg.gap >= GAP_MIN && cfg.gap <= GAP_MAX) setSavedInt("gap", cfg.gap);
+    setSavedInt("size-changes", cfg.sizeChanges ? 1 : 0);
     for (int i = 0; i < LENGTH_COUNT; ++i) {
         if (LENGTH_VALUES[i] == cfg.length) setSavedInt("length-index", i);
     }
@@ -771,10 +825,13 @@ WaveConfig dailyConfig(int dateKey) {
     // Rythme exclu : il dépend d'une analyse audio locale. Le défi garde la
     // même rotation de 5 modes qu'en v0.3.
     cfg.mode = static_cast<WaveMode>(day % ROTATION_MODE_COUNT);
-    cfg.difficulty = (day / ROTATION_MODE_COUNT) % 2 == 0 ? 1 : 2;
+    // Gap fixe tiré de la seed du jour : 3..6.
+    cfg.gap = 3 + static_cast<int>((h >> 12) % 4u);
+    cfg.difficulty = difficultyForGap(cfg.gap);
     cfg.length = LENGTH_VALUES[1];
     cfg.speed = 1;
-    cfg.speedChanges = cfg.difficulty == 2;
+    cfg.speedChanges = cfg.gap <= 4;
+    cfg.sizeChanges = (h >> 20) % 3u == 0;
     cfg.musicSync = true;
     cfg.songID = -1;
     cfg.mini = false;
