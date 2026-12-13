@@ -12,11 +12,36 @@ using namespace geode::prelude;
 // https://github.com/RayDeeUx/Decimal-Percentages/blob/3bf08d0f06a9ef2d73c63ea8fa82e7a379a94dc3/src/main.cpp#L12
 #define PREFERRED_HOOK_PRIO (-3999)
 
+// Port 2.2091 : la boucle du menu JFP (canal 1) n'est plus coupée par GD
+// quand un niveau démarre, on l'arrête nous-mêmes.
+// Appelé avant que le niveau lance sa propre musique : couper le canal 1
+// sans condition est sans risque à ce moment-là.
+static void jfpStopMenuLoop() {
+    auto* engine = FMODAudioEngine::get();
+    if (!engine) return;
+    auto bgmPath = jfpPathStr(jfpStd(Mod::get()->getResourcesDir()) / "jfpLoop.mp3");
+    for (int id = 0; id <= 4; ++id) {
+        if (id == 1 || engine->isMusicPlaying(bgmPath, id)) {
+            engine->stopAndRemoveMusic(id);
+        }
+    }
+}
+
 #include <Geode/modify/PlayLayer.hpp>
 class $modify(PlayLayer) {
     static void onModify(auto& self) {
         (void) self.setHookPriority(
             "PlayLayer::updateProgressbar", PREFERRED_HOOK_PRIO);
+    }
+
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
+        jfpStopMenuLoop();
+        return PlayLayer::init(level, dontCreateObjects);
+    }
+
+    void startMusic() {
+        jfpStopMenuLoop();
+        PlayLayer::startMusic();
     }
 
     void onQuit() {
