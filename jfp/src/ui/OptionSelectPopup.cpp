@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include "../utils/PathCompat.hpp"
 #include <Geode/Geode.hpp>
 #include "OptionSelectPopup.hpp"
 #include "../utils/OptionStr.hpp"
@@ -258,7 +259,7 @@ void OptionSelectPopup::onSelectOption(CCObject* object) {
 }
 
 void OptionSelectPopup::onClickFolder(CCObject*) {
-    file::openFolder(Mod::get()->getSaveDir() / "themes");
+    file::openFolder(jfpAsp(jfpStd(Mod::get()->getSaveDir()) / "themes"));
 }
 
 void OptionSelectPopup::onQuickImport(CCObject* object) {

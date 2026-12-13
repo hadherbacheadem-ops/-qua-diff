@@ -1,5 +1,6 @@
 // Copyright 2025 GDSRWave
 #include "Theming.hpp"
+#include "PathCompat.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -526,9 +527,9 @@ std::string parseTheme(const std::string& name, const JFPGen::LevelData& ldata) 
         themeName += ".jfpt";
     }
 
-    auto themePath = mod->getSaveDir() / "themes" / themeName;
+    auto themePath = jfpStd(mod->getSaveDir()) / "themes" / themeName;
     if (!std::filesystem::exists(themePath)) return themeGen;
-    std::string themeRaw = file::readString(themePath).unwrapOrDefault();
+    std::string themeRaw = file::readString(jfpAsp(themePath)).unwrapOrDefault();
     std::istringstream iss(themeRaw);
     
     std::vector<std::string> lines;
@@ -1268,9 +1269,9 @@ void parseThemeMetaopts(const std::string& name) {
     if (themeName.size() < 5 || themeName.substr(themeName.size() - 5) != ".jfpt") {
         themeName += ".jfpt";
     }
-    auto themePath = mod->getSaveDir() / "themes" / themeName;
+    auto themePath = jfpStd(mod->getSaveDir()) / "themes" / themeName;
     if (!std::filesystem::exists(themePath)) return;
-    std::string themeRaw = file::readString(themePath).unwrapOrDefault();
+    std::string themeRaw = file::readString(jfpAsp(themePath)).unwrapOrDefault();
     std::istringstream iss(themeRaw);
     
     std::vector<std::string> lines;
@@ -1339,9 +1340,9 @@ ThemeMetadata parseThemeMeta(const std::string& name) {
     if (themeName.size() < 5 || themeName.substr(themeName.size() - 5) != ".jfpt") {
         themeName += ".jfpt";
     }
-    auto themePath = mod->getSaveDir() / "themes" / themeName;
+    auto themePath = jfpStd(mod->getSaveDir()) / "themes" / themeName;
     if (!std::filesystem::exists(themePath)) return metadata;
-    std::string themeRaw = file::readString(themePath).unwrapOrDefault();
+    std::string themeRaw = file::readString(jfpAsp(themePath)).unwrapOrDefault();
     std::istringstream iss(themeRaw);
     
     std::vector<std::string> lines;

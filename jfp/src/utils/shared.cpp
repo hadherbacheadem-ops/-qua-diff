@@ -1,5 +1,6 @@
 // Copyright 2025 GDSRWave
 #include <fmt/core.h>
+#include "PathCompat.hpp"
 #include <cmath>
 #include <filesystem>
 #include <map>
@@ -17,8 +18,8 @@ GJGameLevel* commonLevel = nullptr;
 cocos2d::CCLabelBMFont* menuOptText = nullptr;
 
 void setupJFPMusic() {
-    std::string appdataDir = geode::utils::string::pathToString(geode::dirs::getSaveDir());
-    std::filesystem::path srcPath = Mod::get()->getResourcesDir() / "jfpLoop.mp3";
+    std::string appdataDir = jfpPathStr(jfpStd(geode::dirs::getSaveDir()));
+    std::filesystem::path srcPath = jfpStd(Mod::get()->getResourcesDir()) / "jfpLoop.mp3";
     std::string dstPath = appdataDir + "jfpLoop.mp3";
     if (!std::filesystem::exists(dstPath)) {
         std::filesystem::copy_file(srcPath, dstPath);
@@ -27,11 +28,11 @@ void setupJFPMusic() {
 }
 
 std::vector<int> getUserSongs() {
-    std::string appdataDir = geode::utils::string::pathToString(geode::dirs::getSaveDir());
+    std::string appdataDir = jfpPathStr(jfpStd(geode::dirs::getSaveDir()));
     std::vector<int> res;
     for (const auto& entry : std::filesystem::directory_iterator(appdataDir)) {
         if (entry.is_regular_file()) {
-            auto filename = geode::utils::string::pathToString(entry.path().filename());
+            auto filename = jfpPathStr(entry.path().filename());
             if (filename.size() > 4 && filename.substr(filename.size() - 4) == ".mp3") {
                 std::string numPart = filename.substr(0, filename.size() - 4);
                 int num = geode::utils::numFromString<int>(numPart).unwrapOr(-1);
@@ -43,25 +44,25 @@ std::vector<int> getUserSongs() {
 }
 
 void setupJFPDirectories(bool bypass) {
-    auto modSavePath = Mod::get()->getSaveDir();
+    auto modSavePath = jfpStd(Mod::get()->getSaveDir());
     auto jfpDir = modSavePath / "themes";
 
     bool contFlag = bypass;
     if (!std::filesystem::is_directory(jfpDir)) {
         log::info("Creating JFP directory: {}", jfpDir);
-        (void)file::createDirectory(jfpDir);
+        (void)file::createDirectory(jfpAsp(jfpDir));
         contFlag = true;
     }
-    if (!std::filesystem::is_directory(jfpDir / "shuffle")) (void)file::createDirectory(jfpDir / "shuffle");
+    if (!std::filesystem::is_directory(jfpDir / "shuffle")) (void)file::createDirectory(jfpAsp(jfpDir / "shuffle"));
 
     if (contFlag) {
         log::info("Loading .jfpt files into themes directory: {}", jfpDir);
         // Source directory for .jfpt files
-        std::filesystem::path srcDir = Mod::get()->getResourcesDir();
+        std::filesystem::path srcDir = jfpStd(Mod::get()->getResourcesDir());
         Mod::get()->setSavedValue<int>("ack-theme-update", 2);
 
         for (const auto& fileName : std::filesystem::directory_iterator(srcDir)) {
-            auto fileStr = geode::utils::string::pathToString(fileName.path().filename());
+            auto fileStr = jfpPathStr(fileName.path().filename());
             if (fileStr.size() >= 5 && fileStr.substr(fileStr.size() - 5) == ".jfpt") {
                 std::filesystem::path srcPath = srcDir / fileStr;
                 std::filesystem::path dstPath = jfpDir / fileStr;

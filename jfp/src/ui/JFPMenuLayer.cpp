@@ -1,5 +1,6 @@
 // Copyright 2025 GDSRWave
 #include <chrono>
+#include "../utils/PathCompat.hpp"
 #include <condition_variable>
 #include <memory>
 #include <mutex>    
@@ -397,7 +398,7 @@ CCScene* JFPMenuLayer::scene() {
     scene->addChild(layer);
 
     if (!GameManager::sharedState()->getGameVariable("0122")) {
-        auto bgmPath = geode::utils::string::pathToString(Mod::get()->getResourcesDir() / "jfpLoop.mp3");
+        auto bgmPath = jfpPathStr(jfpStd(Mod::get()->getResourcesDir()) / "jfpLoop.mp3");
         FMODAudioEngine::get()->playMusic(bgmPath, true, 1.0f, 1);
         
         //log::info("Length: {} {}", mlength, lengthForSound);

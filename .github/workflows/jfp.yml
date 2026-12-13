@@ -33,6 +33,7 @@ jobs:
         uses: geode-sdk/build-geode-mod@main
         with:
           path: jfp
+          build-args: "-- -k 0"
           combine: true
           target: ${{ matrix.config.target }}
 

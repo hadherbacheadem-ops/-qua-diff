@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include "../utils/PathCompat.hpp"
 #include <Geode/Geode.hpp>
 #include "ThemeSelectPopup.hpp"
 #include "../utils/Theming.hpp"
@@ -55,13 +56,13 @@ bool ThemeSelectPopup::setup(std::string const& value) {
     std::string themeName =
         Mod::get()->getSavedValue<std::string>("active-theme");
 
-    auto modSavePath = Mod::get()->getSaveDir();
+    auto modSavePath = jfpStd(Mod::get()->getSaveDir());
     auto themesDir = modSavePath / "themes";
     if (!std::filesystem::is_directory(themesDir)) setupJFPDirectories(true);
 
     for (const auto& entry : std::filesystem::recursive_directory_iterator(themesDir)) {
         if (entry.is_regular_file()) {
-            auto filename = geode::utils::string::pathToString(std::filesystem::relative(entry.path(), themesDir));
+            auto filename = jfpPathStr(std::filesystem::relative(entry.path(), themesDir));
             if (filename.size() <= 5 || filename.substr(filename.size() - 5) != ".jfpt") {
                 continue;
             }
@@ -318,7 +319,7 @@ void ThemeSelectPopup::onSelectTheme(CCObject* object) {
 }
 
 void ThemeSelectPopup::onClickFolder(CCObject*) {
-    file::openFolder(Mod::get()->getSaveDir() / "themes");
+    file::openFolder(jfpAsp(jfpStd(Mod::get()->getSaveDir()) / "themes"));
 }
 
 void ThemeSelectPopup::onClickReload(CCObject* object) {
@@ -326,11 +327,11 @@ void ThemeSelectPopup::onClickReload(CCObject* object) {
 }
 
 void ThemeSelectPopup::onReload(CCObject* object, bool update) {
-    std::filesystem::path srcDir = Mod::get()->getResourcesDir();
+    std::filesystem::path srcDir = jfpStd(Mod::get()->getResourcesDir());
     std::vector<std::string> themeFiles;
     for (const auto& fileName :
             std::filesystem::directory_iterator(srcDir)) {
-        auto fileStr = geode::utils::string::pathToString(fileName.path().filename());
+        auto fileStr = jfpPathStr(fileName.path().filename());
         if (fileStr.size() >= 5 &&
                 fileStr.substr(fileStr.size() - 5) == ".jfpt") {
             themeFiles.push_back(fileStr);

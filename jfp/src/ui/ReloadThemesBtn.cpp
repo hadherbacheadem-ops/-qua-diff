@@ -2,6 +2,7 @@
 #pragma once
 
 #include <memory>
+#include "../utils/PathCompat.hpp"
 #include <string>
 #include <vector>
 #include <Geode/Geode.hpp>
@@ -80,11 +81,11 @@ class ReloadThemesBtnNodeV3 : public SettingNodeV3 {
     }
 
     void onClickReload(CCObject*) {
-        std::filesystem::path srcDir = Mod::get()->getResourcesDir();
+        std::filesystem::path srcDir = jfpStd(Mod::get()->getResourcesDir());
         std::vector<std::string> themeFiles;
         for (const auto& fileName :
                 std::filesystem::directory_iterator(srcDir)) {
-            auto fileStr = geode::utils::string::pathToString(fileName.path().filename());
+            auto fileStr = jfpPathStr(fileName.path().filename());
             if (fileStr.size() >= 5 &&
                     fileStr.substr(fileStr.size() - 5) == ".jfpt") {
                 themeFiles.push_back(fileStr);
