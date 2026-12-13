@@ -1,0 +1,54 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091",
+		"mac": "2.2091",
+		"ios": "2.2091",
+		"android": "2.2091"
+	},
+	"version": "v1.8.3",
+	"id": "gdsrwave.jfp",
+	"name": "Juggernaut Freeplay",
+	"developer": "gdsrwave",
+	"description": "Advanced Random Wave Generation",
+	"resources": {
+		"spritesheets": {
+			"jfp": [
+				"resources/*.png"
+			]
+		},
+		"files": [
+			"resources/themes/*.jfpt",
+			"resources/jfpLoop.mp3"
+		]
+	},
+	"dependencies": {
+		"geode.node-ids": ">=v1.25.0",
+		"alphalaneous.editortab_api": ">=v3.0.0"		
+	},
+	"tags": [
+		"gameplay",
+		"content",
+		"utility"
+	],
+	"links": {
+		"source": "https://github.com/gdsrwave/juggernaut-freeplay"
+	},
+	"settings": {
+        "meta-title": {
+            "type": "title",
+            "name": "Meta"
+        },
+		"lmao-button": {
+			"name": "LMAO (Primary) Button",
+			"description": "WiseTree button used to access the JFP main menu.",
+			"type": "bool",
+			"default": true
+		},
+		"jfp-alt-launcher": {
+			"name": "Alternate Launcher",
+			"description": "Alternate button used to access the JFP main menu. LMAO button preferred.",
+			"type": "custom:jfp-alt-launcher"
+		}
+	}
+}
