@@ -21,7 +21,7 @@ jobs:
           - name: Android64
             os: ubuntu-latest
             target: Android64
-            configure-args: "-DCMAKE_MAKE_PROGRAM=${{ github.workspace }}/jfp/ci/ninja-k0.sh"
+            configure-args: "-DCMAKE_MAKE_PROGRAM=$GITHUB_WORKSPACE/jfp/ci/ninja-k0.sh"
           # macOS et iOS désactivés : les runners macOS coûtent 10x plus de minutes sur un dépôt privé.
 
     name: ${{ matrix.config.name }}
