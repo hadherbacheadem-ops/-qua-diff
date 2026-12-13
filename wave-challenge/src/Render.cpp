@@ -56,15 +56,18 @@ constexpr Rgb grey(int v) {
     return {v * 255 / 100, v * 255 / 100, v * 255 / 100};
 }
 
+// Palette sobre : fond sombre uni, remplissage et sol encore plus sombres
+// (même teinte : le couloir se fond dans le fond), surfaces en néon net.
+// Une section ne fait que dériver doucement la teinte.
 struct Theme {
     WaveTheme kind;
     int hue;
     int accentOffset;
     int step = 0; // nombre de sections traversées
 
-    // Changement de section (Néon : tirage historique, sortie inchangée).
+    // Changement de section : petite dérive de teinte.
     void advance(Rng& rng) {
-        hue = (hue + rng.range(25, 70)) % 360;
+        hue = (hue + rng.range(15, 35)) % 360;
         ++step;
     }
     Theme opposite() const {
@@ -92,71 +95,39 @@ struct Theme {
         }
     }
 
-    // intensity 0..100 : plus intense = fond un peu plus clair, néon plus vif.
-    Rgb bg(int intensity) const {
+    // Saturation et luminosité (%) du fond ; le remplissage est au ~55 %.
+    int bgSat() const {
         switch (kind) {
-            case WaveTheme::Monochrome: return grey(14 + intensity / 10);
-            case WaveTheme::Pastel: return hsv(baseHue(), 28, 52 + intensity / 10);
-            case WaveTheme::ColorblindSafe: return hsv(220, 45, 12 + intensity / 20);
-            case WaveTheme::Retro: return hsv(baseHue(), 85, 20 + intensity / 10);
-            default: return hsv(baseHue(), 80, 22 + intensity / 10);
+            case WaveTheme::Monochrome: return 0;
+            case WaveTheme::Pastel: return 30;
+            case WaveTheme::ColorblindSafe: return 45;
+            default: return 60;
         }
     }
-    Rgb ground(int intensity) const {
-        switch (kind) {
-            case WaveTheme::Monochrome: return grey(7 + intensity / 20);
-            case WaveTheme::Pastel: return hsv(baseHue() + 20, 30, 32 + intensity / 20);
-            case WaveTheme::ColorblindSafe: return hsv(220, 30, 6);
-            default: return hsv(baseHue(), 85, 13 + intensity / 20);
-        }
+    int bgVal(int intensity) const {
+        int const base = kind == WaveTheme::Pastel ? 22 : 13;
+        return base + intensity / 25; // +0..4 : à peine plus clair vers la fin
     }
-    Rgb line(int) const {
+    int bgHue() const { return kind == WaveTheme::ColorblindSafe ? 220 : baseHue(); }
+
+    Rgb bg(int intensity) const { return hsv(bgHue(), bgSat(), bgVal(intensity)); }
+    // Remplissage (canal sombre) et sol du jeu : même couleur, proche du fond.
+    Rgb dark(int intensity) const { return hsv(bgHue(), bgSat(), bgVal(intensity) * 55 / 100); }
+    Rgb ground(int intensity) const { return dark(intensity); }
+    // Néon des surfaces ; la ligne du sol du jeu prend la même couleur.
+    Rgb accent(int) const {
         switch (kind) {
-            case WaveTheme::Monochrome:
-            case WaveTheme::ColorblindSafe: return {255, 255, 255};
-            case WaveTheme::Pastel: return hsv(accentHue(), 20, 100);
-            default: return hsv(accentHue(), 55, 100);
-        }
-    }
-    Rgb accent(int intensity) const {
-        switch (kind) {
-            case WaveTheme::Monochrome: return grey(80 + intensity / 5);
-            case WaveTheme::Pastel: return hsv(accentHue(), 40, 100);
+            case WaveTheme::Monochrome: return grey(92);
+            case WaveTheme::Pastel: return hsv(accentHue(), 35, 100);
             case WaveTheme::ColorblindSafe: return OKABE_ITO[step % 6];
-            case WaveTheme::Retro: return hsv(accentHue(), 90, 100);
-            default: return hsv(accentHue(), 75 + intensity / 5, 85 + intensity / 7);
+            case WaveTheme::Retro: return hsv(accentHue(), 80, 100);
+            default: return hsv(accentHue(), 70, 100);
         }
     }
-    Rgb dark(int) const {
-        switch (kind) {
-            case WaveTheme::Monochrome: return grey(4);
-            case WaveTheme::Pastel: return hsv(baseHue(), 30, 22);
-            case WaveTheme::ColorblindSafe: return {0, 0, 0};
-            default: return hsv(baseHue(), 70, 10);
-        }
-    }
-    Rgb deco(int intensity) const {
-        switch (kind) {
-            case WaveTheme::Monochrome: return grey(30 + intensity / 5);
-            case WaveTheme::Pastel: return hsv(accentHue(), 25, 80);
-            case WaveTheme::ColorblindSafe: return OKABE_ITO[(step + 1) % 6];
-            default: return hsv(baseHue() + accentOffset / 2, 55, 40 + intensity / 5);
-        }
-    }
-    Rgb flash() const {
-        switch (kind) {
-            case WaveTheme::Monochrome:
-            case WaveTheme::ColorblindSafe: return {255, 255, 255};
-            default: return hsv(accentHue(), 25, 100);
-        }
-    }
-    Rgb beatLight() const {
-        switch (kind) {
-            case WaveTheme::Monochrome: return grey(85);
-            case WaveTheme::ColorblindSafe: return OKABE_ITO[step % 6];
-            default: return hsv(accentHue(), 45, 100);
-        }
-    }
+    Rgb line(int intensity) const { return accent(intensity); }
+    Rgb deco(int intensity) const { return dark(intensity); }
+    // Flash doux : le fond s'éclaircit un peu puis revient.
+    Rgb flash(int intensity) const { return hsv(bgHue(), bgSat(), bgVal(intensity) + 14); }
 };
 
 char const* modeAscii(WaveMode m) {
