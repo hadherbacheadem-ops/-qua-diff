@@ -360,7 +360,7 @@ void JFPMenuLayer::onAutoGen() {
         return FLAlertLayer::create("Error",
             "Level generation failed. (gen-empty)", "OK")->show();
     }
-    auto newScene = PlayLayer::scene(level, false, false);
+    auto newScene = PlayLayer::scene(level, false);
     // seems to work better than pushScene?
     CCDirector::sharedDirector()->replaceScene(newScene);
 }

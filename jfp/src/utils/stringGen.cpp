@@ -34,7 +34,7 @@ void exportLvlStringGMD(std::filesystem::path const& path, std::string ld1) {
 std::string jfpPackString(const std::string& level, uint32_t seed,
         JFPSong song, bool compress) {
     std::string b64;
-    if (compress) b64 = ZipUtils::compressString(level, true, 0);
+    if (compress) b64 = ZipUtils::compressString(level, false, 0, 0);
     else b64 = level;
     std::string desc = fmt::format("ninja v1 {}", exportSettings(getSettings(JFPGen::JFPBiome::Juggernaut)));
 
