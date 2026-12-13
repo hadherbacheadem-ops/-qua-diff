@@ -21,6 +21,7 @@ jobs:
           - name: Android64
             os: ubuntu-latest
             target: Android64
+            configure-args: "-DCMAKE_MAKE_PROGRAM=${{ github.workspace }}/jfp/ci/ninja-k0.sh"
           # macOS et iOS désactivés : les runners macOS coûtent 10x plus de minutes sur un dépôt privé.
 
     name: ${{ matrix.config.name }}
@@ -33,7 +34,7 @@ jobs:
         uses: geode-sdk/build-geode-mod@main
         with:
           path: jfp
-          build-args: "-- -k 0"
+          configure-args: ${{ matrix.config.configure-args }}
           combine: true
           target: ${{ matrix.config.target }}
 
