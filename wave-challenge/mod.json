@@ -8,7 +8,7 @@
 	},
 	"id": "adem.random-wave-challenges",
 	"name": "Random Wave Challenges",
-	"version": "v0.4.0",
+	"version": "v0.5.0",
 	"developer": "Adem",
 	"description": "Wave challenges aléatoires à l'infini : 6 modes dont Rythme (calé sur la musique), musiques custom, aperçu, défi du jour, survie.",
 	"settings": {

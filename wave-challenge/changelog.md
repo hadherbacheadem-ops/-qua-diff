@@ -1,6 +1,11 @@
 # Changelog
 
 ## v0.5.0
+- Gap size selector (2-8) with live preview, replaces difficulty tiers.
+- Optional size changes (normal / mini) in every mode.
+- Gameplay always fits on screen (height capped at 10 rows).
+- Cleaner, sober visuals. Installed songs picker. Options popup.
+- Fix: Survival (and Next) no longer return to the main menu.
 - Adaptive difficulty (rating), share codes, death map, section practice.
 - Stats and achievements, themes (colorblind-safe palette included), reduce flashes option.
 - Open a generated level in the editor. French / English UI.

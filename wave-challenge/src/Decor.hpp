@@ -36,10 +36,17 @@ constexpr bool ENABLE_PARALLAX = false;
 constexpr bool ENABLE_START_POSITIONS = true;
 constexpr int START_POS_ID = 31;
 
+// Textures fixes (en-tête kA6 fond, kA7 sol, kA17 ligne du sol) : les
+// textures par défaut, les plus discrètes ; teintées sombre, elles se voient à
+// peine. Une texture tirée au hasard donnait des niveaux chargés.
+constexpr int BG_TEXTURE = 1;
+constexpr int GROUND_TEXTURE = 1;
+constexpr int GROUND_LINE = 1;
+
 // Canaux de couleur utilisés par les niveaux générés.
 constexpr int CH_ACCENT = 1; // surface du couloir (néon)
 constexpr int CH_DARK = 2;   // remplissage
-constexpr int CH_DECO = 3;   // décor de fond (semi-transparent)
+constexpr int CH_DECO = 3;   // décor de fond (semi-transparent ; seulement le décor en parallaxe, désactivé)
 constexpr int CH_BG = 1000;
 constexpr int CH_GROUND = 1001;
 constexpr int CH_LINE = 1002;

@@ -23,8 +23,16 @@ int g_decoObjects = 0;
 
 namespace {
 
-constexpr int FLOOR_THICKNESS = 12; // épaisseur max du remplissage sous le sol (1 objet étiré)
-constexpr int CEIL_THICKNESS = 7;   // épaisseur du remplissage au-dessus du plafond (1 objet étiré)
+// Remplissage : un bloc 1 étiré verticalement (clé 129) par colonne, sous le
+// sol jusqu'au sol du jeu et au-dessus du plafond jusqu'à une ligne fixe
+// (bord supérieur droit, hors écran). Pourquoi garder l'étirement : avec la
+// teinte du remplissage (canal sombre) quasi égale au fond, ni le contour du
+// bloc 1 (épaissi par l'étirement), ni les joints entre colonnes, ni un
+// éventuel intérieur noir non teinté ne se voient ; les blocs ne se
+// chevauchent pas et sont opaques (pas de cumul d'alpha). Des rangées de
+// blocs non étirés coûteraient ~10 objets par colonne au lieu de 2
+// (niveaux de 2000 colonnes sur Android).
+constexpr int CEIL_THICKNESS = 7;   // lignes de remplissage au-dessus du plafond le plus haut
 constexpr int SECTION_FALLBACK = 40; // si le plan ne marque aucune section
 
 // Hauteurs de base approximatives des portails (unités GD), pour les étirer
@@ -154,29 +162,29 @@ void renderFloor(ObjectBuilder& b, int j, int F0, int F1) {
     if (df == 0) {
         if (F0 > 0) {
             b.block(j, F0 - 1, true);
-            b.fill(j, std::max(0, F0 - 1 - FLOOR_THICKNESS), F0 - 1);
+            b.fill(j, 0, F0 - 1);
         }
     } else if (df > 0) {
         b.slope(j, F0, df, Corner::BottomRight);
-        b.fill(j, std::max(0, F0 - FLOOR_THICKNESS), F0);
+        b.fill(j, 0, F0);
     } else {
         b.slope(j, F1, -df, Corner::BottomLeft);
-        b.fill(j, std::max(0, F1 - FLOOR_THICKNESS), F1);
+        b.fill(j, 0, F1);
     }
 }
 
-// Plafond : surface en C, remplissage au-dessus sur `thickness` lignes.
-void renderCeiling(ObjectBuilder& b, int j, int C0, int C1, int thickness) {
+// Plafond : surface en C, remplissage au-dessus jusqu'à la ligne `top`.
+void renderCeiling(ObjectBuilder& b, int j, int C0, int C1, int top) {
     int const dc = C1 - C0;
     if (dc == 0) {
         b.block(j, C0, true);
-        b.fill(j, C0 + 1, C0 + 1 + thickness);
+        b.fill(j, C0 + 1, top);
     } else if (dc > 0) {
         b.slope(j, C0, dc, Corner::TopLeft);
-        b.fill(j, C1, C1 + thickness);
+        b.fill(j, C1, top);
     } else {
         b.slope(j, C1, -dc, Corner::TopRight);
-        b.fill(j, C0, C0 + thickness);
+        b.fill(j, C0, top);
     }
 }
 
@@ -230,9 +238,10 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
     Theme theme{themeKind, startHue, ACCENT_OFFSETS[rng.range(0, 3)]};
     Theme const startTheme = theme;
 
-    // Accessibilité : sans flash ni pulsation, transitions de couleur lentes (>= 2 s).
+    // Sobre : transitions de couleur lentes, un seul flash doux par section,
+    // pas de pulsation sur le tempo. Accessibilité : aucun flash, >= 2 s.
     bool const calm = cfg.reduceFlashes;
-    double const sectionFade = calm ? 2.0 : 1.5;
+    double const sectionFade = 2.0;
     double const endFade = calm ? 2.0 : 1.0;
 
     // Hauteur de référence au-dessus de tout (triggers, décor).
@@ -261,7 +270,7 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
         // Dual : le générateur produit un seul couloir symétrique (C = axe2 - F)
         // où les deux waves se croisent ; il se rend comme un couloir simple.
         renderFloor(b, j, F[j], F[j + 1]);
-        renderCeiling(b, j, C[j], C[j + 1], CEIL_THICKNESS);
+        renderCeiling(b, j, C[j], C[j + 1], H + CEIL_THICKNESS);
 
         // Portails.
         if (c.sizePortal != 0) {
@@ -313,25 +322,9 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
             b.colorTrigger(x, triggerY + 60, CH_LINE, theme.line(intensity), sectionFade);
             b.colorTrigger(x, triggerY + 90, CH_ACCENT, theme.accent(intensity), sectionFade);
             b.colorTrigger(x, triggerY + 120, CH_DARK, theme.dark(intensity), sectionFade);
-            b.colorTrigger(x, triggerY + 150, CH_DECO, theme.deco(intensity), sectionFade);
-            double const fade = 0.3 + intensity * 0.006;
-            if (!calm) b.pulseChannel(x, triggerY + 180, CH_BG, theme.flash(), 0.0, 0.05, fade);
-        }
-
-        // Pulsations sur le tempo.
-        // Mode Rythme : un temps par virage, même si aucun tempo n'a été estimé.
-        bool const pulses = plan.bpm > 0 || cfg.mode == WaveMode::Rhythm;
-        if (pulses && !calm && c.beat && j >= LEAD_IN && j < endStart) {
-            double const beatSec = plan.bpm > 0 ? 60.0 / plan.bpm : 0.5;
-            if (c.downbeat) {
-                b.pulseChannel(x, triggerY + 210, CH_ACCENT, theme.flash(), 0.0, 0.03,
-                               std::min(0.35, beatSec * 0.7));
-                b.pulseChannel(x, triggerY + 240, CH_DECO, theme.beatLight(), 0.0, 0.0,
-                               std::min(0.4, beatSec * 0.8));
-            } else {
-                b.pulseChannel(x, triggerY + 210, CH_ACCENT, theme.beatLight(), 0.0, 0.0,
-                               std::min(0.2, beatSec * 0.5));
-            }
+            // Flash doux : le fond s'éclaircit légèrement (montée et retombée
+            // progressives), jamais de blanc.
+            if (!calm) b.pulseChannel(x, triggerY + 150, CH_BG, theme.flash(intensity), 0.15, 0.0, 0.6);
         }
     }
 
@@ -366,32 +359,23 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
     if (N > LEAD_OUT) {
         int const x = endStart * 30 + 15;
         Theme const final = theme.opposite();
-        if (!calm) b.pulseChannel(x, triggerY, CH_BG, {255, 255, 255}, 0.0, 0.1, 1.0);
+        if (!calm) b.pulseChannel(x, triggerY, CH_BG, final.flash(100), 0.15, 0.1, 1.0);
         b.colorTrigger(x, triggerY + 30, CH_BG, final.bg(100), endFade);
         b.colorTrigger(x, triggerY + 60, CH_GROUND, final.ground(100), endFade);
         b.colorTrigger(x, triggerY + 90, CH_ACCENT, final.accent(100), endFade);
         b.colorTrigger(x, triggerY + 120, CH_LINE, final.line(100), endFade);
-        b.colorTrigger(x, triggerY + 150, CH_DECO, final.deco(100), endFade);
-        for (int k = 1; k <= 3 && !calm; ++k) {
-            b.pulseChannel(x + k * 60, triggerY + 180, CH_ACCENT, {255, 255, 255}, 0.0, 0.02, 0.25);
-        }
+        b.colorTrigger(x, triggerY + 150, CH_DARK, final.dark(100), endFade);
         int const endCol = std::min(N - 1, endStart + LEAD_OUT / 2);
         b.text(endCol * 30, (F[endCol] + C[endCol]) * 15, "GG", 1.2);
     }
 
-    // Textes de départ.
+    // Texte de départ : une ligne courte (mode, gap ou difficulté, graine).
     {
-        int const c0 = std::max(C[0], 3);
-        auto const& song = officialSong(plan.songID);
-        b.text(5 * 30, c0 * 30 * 3 / 4, std::string(modeAscii(cfg.mode)) + " - " +
-                   (cfg.gap > 0 ? "Gap " + std::to_string(std::clamp(cfg.gap, 2, 8))
-                   : cfg.skill >= 0 ? "Skill " + std::to_string(std::clamp(cfg.skill, 0, 300))
-                                   : std::string(difficultyAscii(cfg.difficulty))), 0.45);
-        b.text(5 * 30, c0 * 30 / 2, "#" + std::to_string(cfg.seed), 0.35);
-        std::string const songText = cfg.customSongID > 0
-            ? "Musique custom #" + std::to_string(cfg.customSongID)
-            : std::string(song.name);
-        b.text(5 * 30, c0 * 30 / 4, "Musique : " + songText, 0.3);
+        std::string const level = cfg.gap > 0 ? "Gap " + std::to_string(std::clamp(cfg.gap, 2, 8))
+                                  : cfg.skill >= 0 ? "Skill " + std::to_string(std::clamp(cfg.skill, 0, 300))
+                                                   : std::string(difficultyAscii(cfg.difficulty));
+        b.text(5 * 30, (F[0] + std::max(C[0], 2)) * 15, std::string(modeAscii(cfg.mode)) + " - " + level +
+                   " - #" + std::to_string(cfg.seed), 0.4);
     }
 
     // En-tête.
@@ -403,9 +387,8 @@ void renderLevel(WaveConfig const& cfg, Plan const& plan, Rng& rng, WaveLevel& o
     header += colorEntry(CH_DARK, startTheme.dark(0));
     header += colorEntry(CH_DECO, startTheme.deco(0), 0.45);
     header += ",kA1," + std::to_string(plan.songID) + ",kA2,4,kA3," + std::to_string(cfg.mini ? 1 : 0) + ",kA4," +
-              std::to_string(HEADER_SPEED[std::clamp(cfg.speed, 0, 4)]) + ",kA6," +
-              std::to_string(rng.range(1, 20)) + ",kA7," + std::to_string(rng.range(1, 17)) + ",kA17," +
-              std::to_string(rng.range(1, 2)) + ",kA8,0;";
+              std::to_string(HEADER_SPEED[std::clamp(cfg.speed, 0, 4)]) + ",kA6," + std::to_string(BG_TEXTURE) +
+              ",kA7," + std::to_string(GROUND_TEXTURE) + ",kA17," + std::to_string(GROUND_LINE) + ",kA8,0;";
 
     out.levelString = header + b.objects();
     out.objectCount = b.count();
